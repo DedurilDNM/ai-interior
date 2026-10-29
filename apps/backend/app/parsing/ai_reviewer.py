@@ -169,14 +169,46 @@ def build_marks(walls, doors, windows):
     return marks
 
 
-def _put_label(img, text, x, y, color, scale, thick):
+def _put_label(img, text, x, y, color, scale, thick, placed):
+    """
+    Подпись у точки (x, y), не налезающая на уже поставленные (placed — их
+    прямоугольники). Замерено: подпись дубля закрывала подпись оригинала, и
+    модель «находила» калибровочный элемент на чужом месте (ошибка 304/1000).
+    Сдвинутая подпись соединяется с точкой тонкой линией.
+    """
     font = cv2.FONT_HERSHEY_SIMPLEX
     (tw, th), base = cv2.getTextSize(text, font, scale, thick)
-    x0 = int(max(0, min(img.shape[1] - tw - 4, x - tw / 2)))
-    y0 = int(max(th + 4, min(img.shape[0] - 2, y + th / 2)))
-    cv2.rectangle(img, (x0 - 2, y0 - th - 3), (x0 + tw + 2, y0 + base), (255, 255, 255), -1)
-    cv2.rectangle(img, (x0 - 2, y0 - th - 3), (x0 + tw + 2, y0 + base), color, 1)
-    cv2.putText(img, text, (x0, y0), font, scale, color, thick, cv2.LINE_AA)
+    bw, bh = tw + 4, th + base + 3
+    H, W = img.shape[:2]
+
+    def rect_at(cx, cy):
+        x0 = int(max(2, min(W - bw - 2, cx - bw / 2)))
+        y0 = int(max(2, min(H - bh - 2, cy - bh / 2)))
+        return x0, y0, x0 + bw, y0 + bh
+
+    def free(r):
+        return all(r[2] <= q[0] or r[0] >= q[2] or r[3] <= q[1] or r[1] >= q[3] for q in placed)
+
+    rect = rect_at(x, y)
+    if not free(rect):
+        step = bh + 2
+        offsets = [(dx * (bw + 2) * ring / 1.0, dy * step * ring)
+                   for ring in range(1, 6)
+                   for dx, dy in ((0, -1), (0, 1), (1, 0), (-1, 0), (1, -1), (-1, -1), (1, 1), (-1, 1))]
+        for dx, dy in offsets:
+            r = rect_at(x + dx, y + dy)
+            if free(r):
+                rect = r
+                break
+    x0, y0, x1, y1 = rect
+    if not (x0 <= x <= x1 and y0 <= y <= y1):
+        cx = min(max(x, x0), x1)
+        cy = min(max(y, y0), y1)
+        cv2.line(img, (int(x), int(y)), (int(cx), int(cy)), color, 1, cv2.LINE_AA)
+    cv2.rectangle(img, (x0, y0), (x1, y1), (255, 255, 255), -1)
+    cv2.rectangle(img, (x0, y0), (x1, y1), color, 1)
+    cv2.putText(img, text, (x0 + 2, y1 - base - 1), font, scale, color, thick, cv2.LINE_AA)
+    placed.append(rect)
 
 
 def render_marks(img_bgr, walls, doors, windows):
@@ -216,14 +248,15 @@ def render_marks(img_bgr, walls, doors, windows):
                 r = max(int(float(op.get("width", 20)) * k / 2), 6)
                 cv2.circle(img, p(op["position"]), r, COLORS[typ], lw)
     # подписи — последним слоем, чтобы линии их не перекрывали
+    placed = []
     for i, wl in enumerate(walls):
         a, b = p(wl["start"]), p(wl["end"])
-        _put_label(img, f"W{i + 1}", (a[0] + b[0]) / 2, (a[1] + b[1]) / 2, COLORS["wall"], scale, 2)
+        _put_label(img, f"W{i + 1}", (a[0] + b[0]) / 2, (a[1] + b[1]) / 2, COLORS["wall"], scale, 2, placed)
     for typ, items in (("door", doors), ("window", windows)):
         for i, op in enumerate(items):
             if op.get("position"):
                 x, y = p(op["position"])
-                _put_label(img, f"{PREFIX[typ]}{i + 1}", x, y, COLORS[typ], scale, 2)
+                _put_label(img, f"{PREFIX[typ]}{i + 1}", x, y, COLORS[typ], scale, 2, placed)
 
     ok, buf = cv2.imencode(".png", img)
     if not ok:
@@ -368,7 +401,7 @@ def _wall_twin(key, item, walls, removed, cover=0.8):
     ax, ay, bx, by = _wall_axis(item)
     length = math.hypot(bx - ax, by - ay)
     if length < 1:
-        return "нулевая длина"
+        return None
     ux, uy = (bx - ax) / length, (by - ay) / length
     for j, other in enumerate(walls):
         if ("wall", j) == key or ("wall", j) in removed:
@@ -426,6 +459,8 @@ def verify_verdicts(reply, gray, marks, walls, doors, windows):
             twin = _wall_twin((typ, idx), item, walls, removed) if verdict == "remove" else None
             if verdict == "retype":
                 d["status"], d["why"] = "suggested", "смена типа стены — только предложение (режим A)"
+            elif verdict == "remove" and math.dist(item["start"], item["end"]) < 1:
+                d["status"], d["why"] = "applied", "стена нулевой длины"
             elif twin:
                 d["status"], d["why"] = "applied", f"дубль: на той же линии {twin}"
             elif not checkable[0]:
