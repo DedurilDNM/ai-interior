@@ -91,6 +91,19 @@ class ParsingPipeline:
 
             logger.info(f"YOLO-SEG: {len(walls)} walls, {len(doors)} doors, {len(windows)} windows")
 
+            if not (walls or doors or windows):
+                # YOLO не увидел ничего похожего на план — ни стен, ни проёмов.
+                # Добирать стены OpenCV тут НЕЛЬЗЯ: он дополняет слабый результат,
+                # но на шумной картинке «находит» десятки ложных линий (проверено:
+                # 62 компоненты на мусорном изображении), и пользователь получил бы
+                # план из мусора. Пустой результат → задача failed с причиной.
+                logger.info("YOLO-SEG found nothing plan-like — not a floor plan")
+                return {
+                    "rooms": [], "walls": [], "render_walls": [], "openings": [],
+                    "doors": [], "windows": [], "labels": [], "scale": None,
+                    "method": method,
+                }
+
             if len(walls) < 3:
                 logger.info("YOLO-SEG found < 3 walls, adding OpenCV walls...")
                 if progress_callback:
