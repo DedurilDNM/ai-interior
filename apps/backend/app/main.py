@@ -35,4 +35,10 @@ app.include_router(api_router, prefix=settings.API_V1_PREFIX)
 
 @app.on_event("startup")
 async def startup_event():
-    print(f"SERVER STARTED: {settings.PROJECT_NAME} v{settings.VERSION}")
+    # задачи парсинга, оборванные прошлым перезапуском, иначе висели бы
+    # в running навсегда, а фронт ждал бы их
+    from app.services.parsing_service import parsing_service
+    n = parsing_service.fail_interrupted_jobs()
+    if n:
+        logging.getLogger(__name__).warning(f"Marked {n} interrupted parsing job(s) as failed")
+    logging.getLogger(__name__).info(f"SERVER STARTED: {settings.PROJECT_NAME} v{settings.VERSION}")

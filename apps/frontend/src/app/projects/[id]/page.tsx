@@ -5,6 +5,7 @@ import { useParams, useRouter } from "next/navigation";
 import {
   getProject, uploadPlan, startParsing, getParsedPlan,
   getUploads, getUploadFileUrl, generateLayout, getLayouts,
+  waitForJob, getProjectJobs, apiErrorText,
 } from "@/lib/api";
 import { Project, ParsedPlan, UploadedPlan, STATUS_COLORS } from "@/lib/types";
 
@@ -36,7 +37,35 @@ export default function ProjectDetailPage() {
     finally { setLoading(false); }
   };
 
-  useEffect(() => { fetchAll(); }, [projectId]);
+  // Распознавание — фоновая задача на сервере: следим за ней до конца.
+  const followJob = async (jobId: string) => {
+    setParsing(true);
+    try {
+      const job = await waitForJob(projectId, jobId, (j) =>
+        setMessage(`Распознаю план… ${j.progress || 0}%`));
+      if (job.status === "completed") {
+        setMessage("План распознан.");
+        await fetchAll();
+      } else {
+        setMessage(job.error_message || "Не удалось распознать план.");
+      }
+    } finally {
+      setParsing(false);
+    }
+  };
+
+  useEffect(() => {
+    fetchAll();
+    // если распознавание уже идёт (например, страницу перезагрузили) — подхватываем
+    getProjectJobs(projectId)
+      .then((jobs) => {
+        const active = jobs.find((j) =>
+          j.type === "parse_plan" && (j.status === "queued" || j.status === "running"));
+        if (active) followJob(active.id).catch((err) =>
+          setMessage(apiErrorText(err, "Не удалось получить статус распознавания.")));
+      })
+      .catch(() => {});
+  }, [projectId]);
 
   const handleUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0]; if (!file) return;
@@ -47,10 +76,14 @@ export default function ProjectDetailPage() {
   };
 
   const handleParse = async () => {
-    setParsing(true); setMessage("");
-    try { await startParsing(projectId); setMessage("Parsed!"); fetchAll(); }
-    catch { setMessage("Parse failed!"); }
-    finally { setParsing(false); }
+    setParsing(true); setMessage("Распознаю план…");
+    try {
+      const job = await startParsing(projectId);
+      await followJob(job.id);
+    } catch (err) {
+      setMessage(apiErrorText(err, "Не удалось запустить распознавание."));
+      setParsing(false);
+    }
   };
 
   const handleLayout = async () => {

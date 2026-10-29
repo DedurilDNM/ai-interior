@@ -23,8 +23,55 @@ export function getUploadFileUrl(projectId: string, uploadId: string) {
   return `${API_URL}/projects/${projectId}/uploads/${uploadId}/file`;
 }
 
-export async function startParsing(projectId: string) {
+// Распознавание идёт в фоне: POST сразу возвращает задачу, дальше опрашиваем.
+export type ParseJob = {
+  id: string;
+  type: string;
+  status: "queued" | "running" | "completed" | "failed";
+  progress: number;
+  stage: string;
+  error_message?: string | null;
+};
+
+export async function startParsing(projectId: string): Promise<ParseJob> {
   return (await api.post(`/projects/${projectId}/parse`)).data;
+}
+export async function getJob(projectId: string, jobId: string): Promise<ParseJob> {
+  return (await api.get(`/projects/${projectId}/jobs/${jobId}`)).data;
+}
+export async function getProjectJobs(projectId: string): Promise<ParseJob[]> {
+  return (await api.get(`/projects/${projectId}/jobs`)).data;
+}
+
+const JOB_POLL_MS = 1200;
+const JOB_TIMEOUT_MS = 5 * 60 * 1000;
+
+// Ждёт завершения задачи, сообщая промежуточный статус. Не бросает на `failed` —
+// возвращает задачу, причину берём из error_message.
+export async function waitForJob(
+  projectId: string,
+  jobId: string,
+  onProgress?: (job: ParseJob) => void,
+): Promise<ParseJob> {
+  const deadline = Date.now() + JOB_TIMEOUT_MS;
+  for (;;) {
+    const job = await getJob(projectId, jobId);
+    onProgress?.(job);
+    if (job.status === "completed" || job.status === "failed") return job;
+    if (Date.now() > deadline) {
+      return { ...job, status: "failed", error_message: "Распознавание идёт слишком долго. Обновите страницу позже." };
+    }
+    await new Promise((r) => setTimeout(r, JOB_POLL_MS));
+  }
+}
+
+// Текст ошибки из ответа API (FastAPI кладёт причину в detail).
+export function apiErrorText(err: unknown, fallback: string): string {
+  const e = err as { response?: { data?: { detail?: unknown } }; message?: string };
+  const detail = e?.response?.data?.detail;
+  if (typeof detail === "string" && detail) return detail;
+  if (!e?.response) return "Сервер недоступен — проверьте, что backend запущен.";
+  return fallback;
 }
 export async function getParsedPlan(projectId: string) {
   return (await api.get(`/projects/${projectId}/parsed-plan`)).data;
