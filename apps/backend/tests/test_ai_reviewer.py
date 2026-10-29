@@ -281,6 +281,23 @@ def test_client_retries_429_with_retry_after():
     assert reply == {"verdicts": []} and meta["attempts"] == 2 and sleeps == [7.0]
 
 
+def test_client_reads_google_retry_delay_from_body():
+    # Gemini: тело — список, пауза в details[].retryDelay, заголовка нет
+    sleeps = []
+    body = [{"error": {"code": 429, "status": "RESOURCE_EXHAUSTED",
+                       "details": [{"@type": "type.googleapis.com/google.rpc.RetryInfo", "retryDelay": "37s"}]}}]
+    c = client([FakeResp(429, body), OK], sleeps)
+    c.ask_json("p", b"png")
+    assert sleeps == [37.0]
+
+
+def test_client_default_backoff_without_hint():
+    sleeps = []
+    c = client([FakeResp(503, [{"error": {"code": 503}}]), FakeResp(503, {}), OK], sleeps)
+    c.ask_json("p", b"png")
+    assert sleeps == [15.0, 30.0]
+
+
 @pytest.mark.parametrize("resp", [FakeResp(429, {"error": {"code": "1113"}}), FakeResp(402, {"error": {}}),
                                   FakeResp(401, {"error": {}})])
 def test_client_no_retry_on_quota_or_auth(resp):

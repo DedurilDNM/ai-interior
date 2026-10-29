@@ -33,12 +33,41 @@ class VLMUnavailable(Exception):
     """ИИ сейчас недоступен (нет ключа/баланса, сеть, перегрузка, мусор в ответе)."""
 
 
-def _error_code(resp):
+def _error_body(resp):
+    """Объект error из ответа. Gemini присылает его СПИСКОМ: [{"error": {...}}]."""
     try:
-        err = resp.json().get("error") or {}
-        return str(err.get("code") or err.get("type") or "")
+        body = resp.json()
     except Exception:
-        return ""
+        return {}
+    if isinstance(body, list):
+        body = body[0] if body and isinstance(body[0], dict) else {}
+    err = body.get("error") if isinstance(body, dict) else None
+    return err if isinstance(err, dict) else {}
+
+
+def _error_code(resp):
+    err = _error_body(resp)
+    return str(err.get("code") or err.get("type") or "")
+
+
+def _retry_after(resp):
+    """
+    Сколько ждать перед повтором, сек (None — не сказали). Заголовок Retry-After
+    (dahl, z.ai) или retryDelay в теле (Google: details[].retryDelay = "37s").
+    Без этого ретраи Gemini ждали 10/20/30 с и упирались в тот же поминутный лимит.
+    """
+    try:
+        return float(resp.headers.get("Retry-After", ""))
+    except ValueError:
+        pass
+    for d in _error_body(resp).get("details") or []:
+        delay = d.get("retryDelay") if isinstance(d, dict) else None
+        if isinstance(delay, str) and delay.endswith("s"):
+            try:
+                return float(delay[:-1])
+            except ValueError:
+                pass
+    return None
 
 
 def parse_json_reply(text):
@@ -122,10 +151,9 @@ class VLMClient:
                 last_err = f"HTTP {resp.status_code} {code}".strip()
                 logger.warning(f"VLM attempt {attempt}: {last_err}")
                 if attempt <= self.max_retries:
-                    try:
-                        wait = float(resp.headers.get("Retry-After", ""))
-                    except ValueError:
-                        wait = 10.0 * attempt
+                    wait = _retry_after(resp)
+                    if wait is None:
+                        wait = 15.0 * attempt
                     self._sleep(min(max(wait, 1.0), self.max_wait_s))
                 continue
             if resp.status_code != 200:
