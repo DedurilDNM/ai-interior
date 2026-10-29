@@ -122,9 +122,12 @@ def test_prompt_coords_in_grid():
     client = FakeClient({"verdicts": []})
     AIReviewer(client).review(img, walls, doors, windows)
     p = client.prompts[0]
-    assert "W1: wall (125,167)-(875,167)" in p
+    assert "W2: wall (875,167)-(875,833)" in p
     assert "D1: door at (481,167)" in p
     assert "O1: window at (469,833)" in p
+    # калибровочные элементы — без координат, иначе модель пересчитает их из текста
+    assert "W1: wall (position not given" in p and "(125,167)-(875,167)" not in p
+    assert "W5: wall (position not given" in p
 
 
 # ───────────── вердикты проверяются картинкой ─────────────
@@ -164,6 +167,39 @@ def test_calibration_gates_suggestions():
     bad = AIReviewer(FakeClient(reply_for(img, walls, doors, windows, calib_shift=80))).review(img, walls, doors, windows)[3]
     assert not bad["calibration"]["trusted"]
     assert {s["status"] for s in bad["suggestions"]} == {"untrusted_calibration"}
+
+
+def test_duplicates_removed_but_one_kept():
+    img, walls, doors, windows = make_plan()
+    windows = windows + [dict(windows[0], id="win_2", position=[378, 501])]  # дубль окна
+    doors = doors + [dict(doors[0], id="door_4", position=[388, 99])]        # дубль двери
+    walls = walls + [dict(walls[1], id="wall_6", start=[701, 120], end=[701, 480])]  # дубль стены
+    reply = {"verdicts": [{"id": "O1", "verdict": "remove", "reason": "duplicate of O2"},
+                          {"id": "O2", "verdict": "remove", "reason": "duplicate of O1"},
+                          {"id": "D4", "verdict": "remove", "reason": "duplicate"},
+                          {"id": "W6", "verdict": "remove", "reason": "duplicate of W2"},
+                          {"id": "W2", "verdict": "remove", "reason": "duplicate of W6"}]}
+    nw, nd, nwin, audit = AIReviewer(FakeClient(reply)).review(img, walls, doors, windows)
+    d = by_id(audit)
+    assert d["O1"]["status"] == "applied" and "O2" in d["O1"]["why"]
+    assert d["O2"]["status"] == "rejected_cv"      # пара: второй не удаляем
+    assert d["D4"]["status"] == "applied" and "D1" in d["D4"]["why"]
+    assert d["W6"]["status"] == "applied" and "W2" in d["W6"]["why"]
+    assert d["W2"]["status"] == "rejected_cv"
+    assert [w["id"] for w in nwin] == ["win_2"]
+    assert "wall_2" in [w["id"] for w in nw] and "wall_6" not in [w["id"] for w in nw]
+
+
+def test_wall_removal_only_suggested_when_style_uncheckable():
+    # стены «нарисованы» белым (или YOLO сдвинут): CV не подтвердит ни одну —
+    # значит и удаление по нему подтверждать нельзя
+    img, walls, doors, windows = make_plan()
+    img[:] = 255
+    reply = {"verdicts": [{"id": "W5", "verdict": "remove", "reason": "dimension line"}]}
+    nw, _, _, audit = AIReviewer(FakeClient(reply)).review(img, walls, doors, windows)
+    d = by_id(audit)["W5"]
+    assert d["status"] == "suggested" and d["cv"]["style_dark_share"] == 0.0
+    assert len(nw) == 5
 
 
 # ───────────── отказоустойчивость ─────────────

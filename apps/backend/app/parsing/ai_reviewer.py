@@ -40,7 +40,7 @@ from app.parsing.vlm_client import VLMUnavailable
 
 logger = logging.getLogger(__name__)
 
-PROMPT_VERSION = 1
+PROMPT_VERSION = 2
 GRID = 1000              # модель видит координаты 0..1000 по каждой оси
 RENDER_MAX_SIDE = 1600   # картинка для модели: крупно, но без лишних токенов
 
@@ -257,15 +257,23 @@ def pick_calibration(walls, doors, windows):
 
 
 def build_prompt(frame, walls, doors, windows, calib_ids):
+    # Координаты калибровочных элементов в промпт НЕ пишем: иначе модель просто
+    # пересчитает их из текста (первый живой прогон: ошибка 0.0 на всех планах —
+    # калибровка ничего не мерила). Она должна найти их на картинке.
+    hidden = "position not given, locate it by its label on the image"
     lines = []
     for i, wl in enumerate(walls):
         a, b = frame.to_grid(*wl["start"]), frame.to_grid(*wl["end"])
-        lines.append(f"W{i + 1}: wall ({a[0]},{a[1]})-({b[0]},{b[1]})")
+        mid = f"W{i + 1}"
+        lines.append(f"{mid}: wall ({hidden})" if mid in calib_ids
+                     else f"{mid}: wall ({a[0]},{a[1]})-({b[0]},{b[1]})")
     for typ, items in (("door", doors), ("window", windows)):
         for i, op in enumerate(items):
             if op.get("position"):
                 c = frame.to_grid(*op["position"])
-                lines.append(f"{PREFIX[typ]}{i + 1}: {typ} at ({c[0]},{c[1]})")
+                mid = f"{PREFIX[typ]}{i + 1}"
+                lines.append(f"{mid}: {typ} ({hidden})" if mid in calib_ids
+                             else f"{mid}: {typ} at ({c[0]},{c[1]})")
     elements = "\n".join(lines)
     calib = ", ".join(calib_ids)
     return f"""You are verifying an automatic floor-plan detection.
@@ -288,7 +296,8 @@ Tasks:
      set "new_type" to "door" or "window".
    Do NOT list correct elements. When unsure, do not list the element.
 2. List clearly MISSING walls, doors, windows that are drawn on the plan but not detected.
-3. Calibration: report the centre of {calib} exactly where you see their labels/lines.
+3. Calibration: find {calib} on the image and report the grid coordinates of the
+   centre of each (wall: middle of its magenta line; door/window: centre of its circle).
 
 Answer with ONLY a JSON object, no other text:
 {{"calibration": [{{"id": "W1", "center": [x, y]}}],
@@ -336,10 +345,64 @@ def measure_calibration(reply, frame, marks, walls, doors, windows, calib_ids):
             "trusted": err is not None and len(errs) == len(calib_ids) and err <= CALIB_MAX_ERR}
 
 
+def _opening_twin(key, item, lists, removed):
+    """
+    Другой (не удалённый) проём на том же месте — значит, item дубль. YOLO
+    дедуплицирует по сетке 30 px и пропускает пары (замерено: O1/O7, O2/O6,
+    O3/O5 на одном плане). Картинка дубль не опровергает — проём там есть, —
+    поэтому дубль подтверждаем геометрией, а не изображением.
+    """
+    for typ in ("door", "window"):
+        for j, other in enumerate(lists[typ]):
+            if (typ, j) == key or (typ, j) in removed or not other.get("position"):
+                continue
+            d = math.hypot(item["position"][0] - other["position"][0],
+                           item["position"][1] - other["position"][1])
+            if d <= max(0.5 * max(float(item.get("width", 20)), float(other.get("width", 20))), 10.0):
+                return f"{PREFIX[typ]}{j + 1}"
+    return None
+
+
+def _wall_twin(key, item, walls, removed, cover=0.8):
+    """Другая (не удалённая) стена, лежащая на той же линии и покрывающая ≥80% item."""
+    ax, ay, bx, by = _wall_axis(item)
+    length = math.hypot(bx - ax, by - ay)
+    if length < 1:
+        return "нулевая длина"
+    ux, uy = (bx - ax) / length, (by - ay) / length
+    for j, other in enumerate(walls):
+        if ("wall", j) == key or ("wall", j) in removed:
+            continue
+        cx, cy, dx, dy = _wall_axis(other)
+        tol = max(float(item.get("thickness", 10)), float(other.get("thickness", 10)))
+        # оба конца other близко к линии item → параллельны и на одной оси
+        if max(abs((cx - ax) * uy - (cy - ay) * ux), abs((dx - ax) * uy - (dy - ay) * ux)) > tol:
+            continue
+        t1, t2 = sorted(((cx - ax) * ux + (cy - ay) * uy, (dx - ax) * ux + (dy - ay) * uy))
+        if (min(t2, length) - max(t1, 0.0)) / length >= cover:
+            return f"W{j + 1}"
+    return None
+
+
+def walls_checkable(gray, walls):
+    """
+    Можно ли на этом чертеже проверять стены по тёмной полосе. Если большинство
+    стен YOLO лежат НЕ на тёмном (белые стены, контурный стиль, сдвиг) — CV
+    «не подтвердит» любую стену, и удаление применялось бы вслепую.
+    """
+    if not walls:
+        return False, 0.0
+    dark = [segment_dark_fraction(gray, w["start"], w["end"], float(w.get("thickness", 10))) >= WALL_PRESENT_FRAC
+            for w in walls]
+    share = float(np.mean(dark))
+    return share >= 0.5, share
+
+
 def verify_verdicts(reply, gray, marks, walls, doors, windows):
     """Вердикты модели → решения по каждому с CV-доказательством. Ничего не меняет."""
     lists = {"wall": walls, "door": doors, "window": windows}
-    decisions, seen = [], set()
+    decisions, seen, removed = [], set(), set()
+    checkable = None  # считаем лениво: только если модель тронула стены
     for v in _items(reply, "verdicts"):
         mid, verdict = v.get("id"), v.get("verdict")
         if not isinstance(mid, str) or mid not in marks or mid in seen or verdict not in ("remove", "retype"):
@@ -357,9 +420,16 @@ def verify_verdicts(reply, gray, marks, walls, doors, windows):
 
         if typ == "wall":
             frac = segment_dark_fraction(gray, item["start"], item["end"], float(item.get("thickness", 10)))
-            d["cv"] = {"dark_frac": round(frac, 2)}
+            if checkable is None:
+                checkable = walls_checkable(gray, walls)
+            d["cv"] = {"dark_frac": round(frac, 2), "style_dark_share": round(checkable[1], 2)}
+            twin = _wall_twin((typ, idx), item, walls, removed) if verdict == "remove" else None
             if verdict == "retype":
                 d["status"], d["why"] = "suggested", "смена типа стены — только предложение (режим A)"
+            elif twin:
+                d["status"], d["why"] = "applied", f"дубль: на той же линии {twin}"
+            elif not checkable[0]:
+                d["status"], d["why"] = "suggested", "стиль чертежа не даёт проверить стены по изображению"
             elif frac >= WALL_PRESENT_FRAC:
                 d["status"], d["why"] = "rejected_cv", "на изображении вдоль стены сплошная тёмная полоса"
             else:
@@ -369,7 +439,10 @@ def verify_verdicts(reply, gray, marks, walls, doors, windows):
             d["cv"] = {"on_wall": on_wall, "light_frac": round(light, 2)}
             present = on_wall and light >= OPENING_LIGHT_FRAC
             if verdict == "remove":
-                if present:
+                twin = _opening_twin((typ, idx), item, lists, removed) if present else None
+                if twin:
+                    d["status"], d["why"] = "applied", f"дубль: на том же месте {twin}"
+                elif present:
                     d["status"], d["why"] = "rejected_cv", "на изображении в стене есть разрыв/остекление"
                 else:
                     d["status"], d["why"] = "applied", ("не лежит ни на одной стене" if not on_wall
@@ -383,6 +456,8 @@ def verify_verdicts(reply, gray, marks, walls, doors, windows):
                     d["status"], d["why"] = "rejected_cv", "проёма на изображении нет"
             else:
                 d["status"], d["why"] = "rejected_invalid", f"неверный new_type: {new_type!r}"
+        if d["status"] == "applied":
+            removed.add((typ, idx))  # у пары дублей должен остаться хотя бы один
         decisions.append(d)
     return decisions
 
