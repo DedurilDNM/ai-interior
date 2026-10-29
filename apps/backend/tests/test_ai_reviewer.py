@@ -240,6 +240,20 @@ def test_sheet_border_at_image_edge_is_not_a_wall():
     assert d["cv"]["wall_frac"] < 0.25 and d["cv"]["line_px"] <= 2
 
 
+def test_edge_of_dark_furniture_is_not_a_wall():
+    # «стена» YOLO по краю залитого серым дивана: заливка есть только с одной
+    # стороны и тянется дальше 3 толщин — это не полоса стены. Удалять сразу
+    # нельзя (под линией толстое тёмное), но и отклонять как «стену» неверно.
+    img, walls, doors, windows = make_plan()
+    cv2.rectangle(img, (250, 250), (400, 330), (90, 90, 90), -1)  # диван
+    walls = walls + [{"id": "wall_6", "start": [250, 255], "end": [250, 325], "thickness": T}]
+    reply = {"verdicts": [{"id": "W6", "verdict": "remove", "reason": "sofa"}]}
+    _, _, _, audit = AIReviewer(FakeClient(reply)).review(img, walls, doors, windows)
+    d = by_id(audit)["W6"]
+    assert d["status"] == "suggested", d
+    assert d["cv"]["wall_frac"] < 0.5
+
+
 def test_wall_removal_only_suggested_when_style_uncheckable():
     # стены «нарисованы» белым (или YOLO сдвинут): CV не подтвердит ни одну —
     # значит и удаление по нему подтверждать нельзя

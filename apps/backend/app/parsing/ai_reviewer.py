@@ -90,17 +90,37 @@ def _strip_dark(gray, x, y, nx, ny, half):
     return float(np.mean(ink)) if ink.size else 0.0
 
 
+def _band_bounded(gray, x, y, nx, ny, limit):
+    """
+    Тёмное в точке x,y — ПОЛОСА, а не край большого тёмного пятна: идя от
+    центра в обе стороны, светлое находится не дальше limit. За кадром — бумага.
+    """
+    H, W = gray.shape
+    for sign in (1, -1):
+        for t in range(limit + 1):
+            px, py = int(round(x + sign * nx * t)), int(round(y + sign * ny * t))
+            if not (0 <= px < W and 0 <= py < H) or gray[py, px] >= DARK_VAL:
+                break
+        else:
+            return False
+    return True
+
+
 def _strip_wall_like(gray, x, y, nx, ny, thickness):
     """
     Похоже ли сечение в точке x,y на стену. Две улики:
-    * заливка — поперечная полоса в основном тёмная (стены залиты тушью/серым);
+    * заливка — поперечная полоса в основном тёмная (стены залиты тушью/серым)
+      И ограничена светлым с обеих сторон на ширине ≤ 3 толщин. Без второго
+      условия край залитой мебели (диван) проходил как стена: замер на 19
+      планах — модель верно назвала края дивана «мебелью», CV отклонил;
     * контур — тушь есть ПО ОБЕ стороны от осевой (стены нарисованы двумя
       тонкими линиями, внутри белое — технические чертежи, замерено на плане
       22896745: под осью YOLO-стен там фон 254).
     Размерная линия, рамка листа, край мебели — одна линия: ни заливки, ни
     туши с двух сторон. Центр ±1 px не смотрим — там может лежать сама линия.
     """
-    if _strip_dark(gray, x, y, nx, ny, int(max(thickness / 2.0 + 2, 4))) >= STRIP_DARK_FRAC:
+    if (_strip_dark(gray, x, y, nx, ny, int(max(thickness / 2.0 + 2, 4))) >= STRIP_DARK_FRAC
+            and _band_bounded(gray, x, y, nx, ny, int(max(3 * thickness, 12)))):
         return True
     reach = int(max(thickness, 6))  # толщина YOLO неточная — контур ищем с запасом
     return (bool(np.any(_cross_ink(gray, x, y, nx, ny, np.arange(-reach, -1))))

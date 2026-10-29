@@ -35,7 +35,7 @@ import numpy as np
 from app.core.config import settings
 from app.parsing import ai_reviewer as ar
 from app.parsing import pipeline as pl
-from app.parsing.vlm_client import VLMClient
+from app.parsing.vlm_client import VLMClient, VLMUnavailable
 
 
 class EmptyClient:
@@ -47,6 +47,23 @@ class EmptyClient:
 
     def ask_json(self, prompt, image_png):
         return {"calibration": [], "verdicts": [], "missing": []}, {"latency_s": 0.0}
+
+
+class CacheOnlyClient:
+    """
+    --cache-only: только ответы из кеша, в сеть НЕ ходит (запросы платные).
+    Для перепроверки правок CV на уже купленных ответах: кеш не зависит от CV.
+    Промах кеша → план пропускается, а не оплачивается.
+    """
+
+    def __init__(self, model):
+        self.model = model
+
+    def is_configured(self):
+        return True
+
+    def ask_json(self, prompt, image_png):
+        raise VLMUnavailable("нет в кеше (--cache-only, запрос не отправлен)")
 
 
 def unique_plans(root):
@@ -98,10 +115,14 @@ def main():
     ap.add_argument("--out", default="../../_eval")
     ap.add_argument("--model", help="модель вместо AI_MODEL из .env (тот же провайдер)")
     ap.add_argument("--fake", action="store_true", help="без сети: модель с пустым ответом")
+    ap.add_argument("--cache-only", action="store_true",
+                    help="без сети: только ответы из кеша (бесплатная перепроверка CV)")
     args = ap.parse_args()
 
     if args.fake:
         client = EmptyClient()
+    elif args.cache_only:
+        client = CacheOnlyClient(args.model or settings.AI_MODEL)
     else:
         client = VLMClient(settings.AI_API_BASE, args.model or settings.AI_MODEL, settings.AI_API_KEY)
     reviewer = ar.AIReviewer(client, None if args.fake else os.path.join(settings.STORAGE_PATH, "ai_review_cache"))
