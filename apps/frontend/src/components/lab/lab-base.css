@@ -1,0 +1,41 @@
+/* Каркас сцены сборки. Длину прокрутки, фон и размер коробки задаёт версия. */
+
+.lab-assembly {
+  position: relative;
+  height: 260vh;
+}
+
+.lab-assembly-pin {
+  position: sticky;
+  top: 0;
+  height: 100svh;
+  overflow: hidden;
+}
+
+.lab-assembly-stage {
+  position: absolute;
+  inset: 0;
+}
+
+.lab-assembly-stage canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+@media (max-width: 760px) {
+  .lab-assembly {
+    height: 200vh;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lab-assembly {
+    height: auto !important;
+  }
+
+  .lab-assembly-pin {
+    position: relative;
+    height: 88svh;
+  }
+}

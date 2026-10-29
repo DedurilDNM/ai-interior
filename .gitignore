@@ -1,0 +1,33 @@
+__pycache__/
+*.pyc
+.env
+venv/
+.venv/
+node_modules/
+*.db
+storage/projects/
+.next/
+dist/
+
+# --- добавлено при git init (2026-10-29) ---
+# секреты: реальные ключи только в .env, в git — только .env.example
+.env.*
+!.env.example
+
+# тяжёлые ML-артефакты: модели и датасеты храним вне git (при нужде — Git LFS)
+*.pt
+datasets/
+
+# данные и рантайм бэкенда (БД, загруженные планы, отладочные рендеры)
+apps/backend/storage/
+*.db.bak
+*.log
+
+# выгрузки инструментов и старые ручные бэкапы (их теперь заменяет git)
+_mining/
+_backups/
+_*_log.txt
+
+# локальные настройки инструментов
+.claude/settings.local.json
+.impeccable/

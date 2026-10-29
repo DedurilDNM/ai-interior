@@ -1,0 +1,63 @@
+.lab-plan {
+  display: block;
+  width: 100%;
+  height: auto;
+  overflow: visible;
+}
+
+.lab-plan-wall {
+  fill: var(--plan-wall, currentColor);
+}
+
+.lab-plan-line {
+  fill: none;
+  stroke: var(--plan-line, currentColor);
+  stroke-width: var(--plan-line-w, 1.2);
+  vector-effect: non-scaling-stroke;
+}
+
+.lab-plan-swing {
+  stroke-dasharray: var(--plan-swing-dash, none);
+}
+
+.lab-plan-furniture {
+  opacity: var(--plan-furniture-opacity, 0.7);
+}
+
+.lab-plan-label text,
+.lab-plan-dims text,
+.lab-plan-detect text {
+  stroke: none;
+  font-family: var(--plan-font, inherit);
+  font-size: 9px;
+  letter-spacing: 0.08em;
+}
+
+.lab-plan-label text {
+  fill: var(--plan-label, currentColor);
+  font-weight: var(--plan-label-weight, 500);
+}
+
+.lab-plan-dims text {
+  fill: var(--plan-line, currentColor);
+  font-size: 8px;
+}
+
+.lab-plan-route {
+  fill: none;
+  stroke: var(--plan-accent, #fa3600);
+  stroke-width: 3;
+  stroke-linecap: square;
+  stroke-linejoin: miter;
+}
+
+.lab-plan-detect rect {
+  fill: none;
+  stroke: var(--plan-accent, #fa3600);
+  stroke-width: 1.5;
+}
+
+.lab-plan-detect text {
+  fill: var(--plan-accent, #fa3600);
+  font-weight: 600;
+}

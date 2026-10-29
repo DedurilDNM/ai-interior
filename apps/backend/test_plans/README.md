@@ -1,0 +1,1 @@
+# Test Floor Plans\n\nPut test floor plan images here (PNG, JPG).\n\n## Recommended test plans:\n- Simple 1-room plan\n- 2-room apartment\n- Standard 3-room apartment\n- Plan with clear labels\n- Plan with dimensions\n

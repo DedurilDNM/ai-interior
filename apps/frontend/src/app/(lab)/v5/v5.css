@@ -1,0 +1,908 @@
+/* v5 «Drawing Set»: лист кальки, координаты, пунктир, один сигнальный оранжевый. */
+
+html:has(.v5) {
+  background: #f1eee6;
+  scrollbar-color: #fa3600 #e4e0d5;
+}
+
+.v5 {
+  --paper: #f1eee6;
+  --sheet: #f7f6f1;
+  --ink: #0a0a0a;
+  --ink-2: #4a463f;
+  --guide: #c2c2bd;
+  --halftone: #47443d;
+  --signal: #fa3600;
+  --gutter: clamp(16px, 3.2vw, 56px);
+
+  background: var(--paper);
+  color: var(--ink);
+  font-family: var(--v5-sans), sans-serif;
+  caret-color: var(--signal);
+}
+
+.v5 ::selection {
+  background: var(--signal);
+  color: #fff;
+}
+
+.v5 :focus-visible {
+  outline: 2px solid var(--signal);
+  outline-offset: 3px;
+}
+
+.v5 a {
+  color: inherit;
+  text-underline-offset: 0.22em;
+}
+
+.v5-sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+.v5-coord,
+.v5-sheet-no,
+.v5-section-no,
+.v5-cta-note,
+.v5-readout,
+.v5-footer,
+.v5-table,
+.v5-plan {
+  font-family: var(--v5-mono), monospace;
+}
+
+/* ---------- штамп листа ---------- */
+
+.v5-title-block {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px 24px;
+  padding: 16px var(--gutter);
+  border-bottom: 1px solid var(--ink);
+}
+
+.v5-logo {
+  font-weight: 700;
+  font-size: 22px;
+  letter-spacing: 0.02em;
+  text-decoration: none;
+}
+
+.v5-sheet-no {
+  font-size: 12px;
+  color: var(--ink-2);
+}
+
+.v5-titleblock-link {
+  font-size: 13px;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+}
+
+/* язык листа — ещё одна ячейка штампа */
+
+.v5-lang-cell {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+  font-family: var(--v5-mono), monospace;
+  font-size: 11px;
+  line-height: 1;
+}
+
+.v5-lang-box {
+  display: inline-flex;
+  border: 1px solid var(--ink);
+}
+
+.v5-lang-now,
+.v5 .v5-lang-other {
+  padding: 5px 9px 4px;
+  text-decoration: none;
+}
+
+.v5-lang-now {
+  background: var(--ink);
+  color: var(--sheet);
+}
+
+.v5 .v5-lang-other {
+  color: var(--ink-2);
+  border-left: 1px solid var(--ink);
+}
+
+.v5 .v5-lang-other:hover {
+  color: var(--signal);
+}
+
+.v5-kbd {
+  padding: 3px 5px 2px;
+  border: 1px solid var(--guide);
+  font: inherit;
+  color: var(--ink-2);
+}
+
+/* ---------- рамка листа ---------- */
+
+.v5-sheet {
+  position: relative;
+  border: 1px solid var(--ink);
+  background: color-mix(in srgb, var(--sheet) 88%, transparent);
+}
+
+.v5-ticks {
+  position: absolute;
+  pointer-events: none;
+}
+
+.v5-ticks-top,
+.v5-ticks-bottom {
+  left: 0;
+  right: 0;
+  height: 6px;
+  background-image: repeating-linear-gradient(to right, var(--ink) 0 1px, transparent 1px 14px);
+}
+
+.v5-ticks-top {
+  top: 0;
+}
+
+.v5-ticks-bottom {
+  bottom: 0;
+}
+
+.v5-ticks-left,
+.v5-ticks-right {
+  top: 0;
+  bottom: 0;
+  width: 6px;
+  background-image: repeating-linear-gradient(to bottom, var(--ink) 0 1px, transparent 1px 14px);
+}
+
+.v5-ticks-left {
+  left: 0;
+}
+
+.v5-ticks-right {
+  right: 0;
+}
+
+.v5-coord {
+  position: absolute;
+  font-size: 11px;
+  color: var(--ink-2);
+}
+
+.v5-coord-tl {
+  top: 12px;
+  left: 16px;
+}
+
+.v5-coord-tr {
+  top: 12px;
+  right: 16px;
+}
+
+.v5-coord-bl {
+  bottom: 12px;
+  left: 16px;
+}
+
+.v5-reg {
+  position: absolute;
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: var(--ink);
+  stroke-width: 1;
+}
+
+.v5-reg-tr {
+  top: 34px;
+  right: 18px;
+}
+
+.v5-guides,
+.v5-assembly-guides {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  pointer-events: none;
+}
+
+.v5-guides i,
+.v5-assembly-guides i {
+  border-left: 1px dashed var(--guide);
+}
+
+.v5-guides i:first-child,
+.v5-assembly-guides i:first-child {
+  border-left: 0;
+}
+
+/* ---------- первый экран ---------- */
+
+.v5-hero {
+  position: relative;
+  padding: clamp(18px, 3vh, 36px) var(--gutter) clamp(28px, 5vh, 56px);
+  overflow: hidden;
+}
+
+.v5-terrain {
+  position: absolute;
+  display: block;
+  width: 100%;
+  opacity: 0.5;
+  pointer-events: none;
+}
+
+.v5-hero-terrain {
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: clamp(180px, 34vh, 320px);
+}
+
+.v5-crosshair {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 160ms ease-out;
+}
+
+.v5-crosshair[data-on="true"] {
+  opacity: 1;
+}
+
+.v5-crosshair-x,
+.v5-crosshair-y {
+  position: absolute;
+  background: repeating-linear-gradient(var(--dir, to right), var(--signal) 0 5px, transparent 5px 10px);
+  opacity: 0.55;
+}
+
+.v5-crosshair-x {
+  left: 0;
+  right: 0;
+  top: var(--cy, 50%);
+  height: 1px;
+}
+
+.v5-crosshair-y {
+  top: 0;
+  bottom: 0;
+  left: var(--cx, 50%);
+  width: 1px;
+  --dir: to bottom;
+}
+
+.v5-readout {
+  position: absolute;
+  right: var(--gutter);
+  bottom: 10px;
+  margin: 0;
+  z-index: 3;
+  font-size: 11px;
+  color: var(--ink-2);
+}
+
+.v5-hero-sheet {
+  position: relative;
+  z-index: 2;
+  display: grid;
+  grid-template-columns: minmax(0, 1.02fr) minmax(0, 1fr);
+  gap: clamp(20px, 3vw, 56px);
+  align-items: center;
+  padding: clamp(46px, 7vh, 76px) clamp(24px, 4vw, 64px) clamp(34px, 5vh, 58px);
+}
+
+.v5-hero-copy h1 {
+  margin: 0;
+  max-width: 15ch;
+  font-weight: 700;
+  font-size: clamp(34px, 4.6vw, 74px);
+  line-height: 0.98;
+  letter-spacing: -0.03em;
+  text-transform: uppercase;
+  text-wrap: balance;
+}
+
+.v5-lead {
+  max-width: 42ch;
+  margin: 20px 0 0;
+  color: var(--ink-2);
+  font-size: clamp(15px, 1.25vw, 18px);
+  line-height: 1.55;
+}
+
+.v5-cta-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 14px 22px;
+  margin-top: 28px;
+}
+
+.v5 .v5-cta {
+  display: inline-flex;
+  align-items: stretch;
+  background: var(--signal);
+  color: #fff;
+  text-decoration: none;
+  font-family: var(--v5-mono), monospace;
+  font-size: 14px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  transition: background-color 160ms ease-out;
+}
+
+.v5 .v5-cta > span:first-child {
+  padding: 15px 20px 14px;
+}
+
+.v5-cta-cell {
+  display: grid;
+  place-items: center;
+  width: 48px;
+  border-left: 1px solid rgba(255, 255, 255, 0.45);
+}
+
+.v5-arrow {
+  width: 22px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+}
+
+.v5 .v5-cta:hover {
+  background: #d72d00;
+}
+
+.v5-cta-note {
+  margin: 0;
+  font-size: 12px;
+  color: var(--ink-2);
+}
+
+.v5-hero-plan {
+  margin: 0;
+}
+
+.v5-plan {
+  --plan-wall: #0a0a0a;
+  --plan-line: #6d675e;
+  --plan-label: #4a463f;
+  --plan-accent: var(--signal);
+  --plan-font: var(--v5-mono);
+  --plan-furniture-opacity: 0.6;
+  max-height: 56vh;
+}
+
+.v5-hero-plan figcaption,
+.v5-panel-art figcaption {
+  margin-top: 12px;
+  font-family: var(--v5-mono), monospace;
+  font-size: 11.5px;
+  color: var(--ink-2);
+}
+
+.v5-hero-plan figcaption span {
+  color: var(--signal);
+}
+
+/* ---------- сборка ---------- */
+
+.v5-assembly {
+  height: 290vh;
+}
+
+.v5-assembly-pin {
+  background: var(--paper);
+}
+
+.v5-assembly-stage {
+  inset: 72px calc(var(--gutter) + 3%) 96px;
+  z-index: 2;
+}
+
+.v5-assembly-coords span {
+  position: absolute;
+  font-family: var(--v5-mono), monospace;
+  font-size: 11px;
+  color: var(--ink-2);
+  z-index: 3;
+}
+
+.v5-c-tl {
+  top: 18px;
+  left: var(--gutter);
+}
+
+.v5-c-tr {
+  top: 18px;
+  right: var(--gutter);
+}
+
+.v5-c-bl {
+  bottom: 18px;
+  left: var(--gutter);
+}
+
+.v5-c-br {
+  bottom: 18px;
+  right: var(--gutter);
+}
+
+.v5-assembly-notes {
+  position: absolute;
+  left: 50%;
+  bottom: 44px;
+  transform: translateX(-50%);
+  display: flex;
+  gap: clamp(14px, 3vw, 44px);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  z-index: 3;
+}
+
+.v5-assembly-notes li {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  font-size: clamp(12px, 1.1vw, 15px);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--ink-2);
+  opacity: 0.4;
+}
+
+.v5-assembly-notes li[data-on="true"] {
+  opacity: 1;
+  color: var(--ink);
+}
+
+.v5-note-n {
+  font-family: var(--v5-mono), monospace;
+  color: var(--signal);
+}
+
+/* ---------- разделы ---------- */
+
+.v5-section {
+  padding: clamp(56px, 9vh, 110px) var(--gutter);
+  border-top: 1px solid var(--ink);
+}
+
+.v5-section-head {
+  display: flex;
+  gap: clamp(16px, 3vw, 48px);
+  align-items: baseline;
+  margin-bottom: clamp(28px, 4.5vh, 52px);
+}
+
+.v5-section-no {
+  font-size: 12px;
+  color: var(--signal);
+}
+
+.v5-section h2 {
+  margin: 0;
+  max-width: 20ch;
+  font-weight: 700;
+  font-size: clamp(26px, 3.2vw, 50px);
+  line-height: 1.02;
+  letter-spacing: -0.03em;
+  text-transform: uppercase;
+  text-wrap: balance;
+}
+
+.v5-problem-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: clamp(24px, 5vw, 96px);
+  padding-left: clamp(0px, 10vw, 150px);
+}
+
+.v5-problem-grid p {
+  max-width: 46ch;
+  margin: 0;
+  color: var(--ink-2);
+  font-size: clamp(15px, 1.25vw, 18px);
+  line-height: 1.6;
+}
+
+.v5-gets {
+  margin: 0;
+}
+
+.v5-gets > div {
+  display: grid;
+  grid-template-columns: minmax(0, 12ch) minmax(0, 1fr);
+  gap: 16px;
+  padding: 13px 0;
+  border-top: 1px solid var(--guide);
+}
+
+.v5-gets dt {
+  font-weight: 600;
+  font-size: 15px;
+}
+
+.v5-gets dd {
+  margin: 0;
+  color: var(--ink-2);
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+/* вкладки шагов */
+
+.v5-tabs {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  border: 1px solid var(--ink);
+  border-bottom: 0;
+}
+
+.v5-tab {
+  display: grid;
+  gap: 8px;
+  padding: 14px 16px 16px;
+  border: 0;
+  border-right: 1px solid var(--ink);
+  background: none;
+  color: var(--ink);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.v5-tab:last-child {
+  border-right: 0;
+}
+
+.v5-tab-n {
+  font-family: var(--v5-mono), monospace;
+  font-size: 11px;
+  color: var(--signal);
+}
+
+.v5-tab-label {
+  font-size: clamp(14px, 1.3vw, 19px);
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: -0.01em;
+}
+
+.v5-tab[aria-selected="true"] {
+  background: var(--ink);
+  color: var(--sheet);
+}
+
+.v5-tab[aria-selected="true"] .v5-tab-n {
+  color: #ff835b;
+}
+
+.v5-panel {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 0.9fr);
+  gap: clamp(24px, 4vw, 72px);
+  padding: clamp(24px, 4vh, 48px) clamp(20px, 3vw, 44px);
+  border: 1px solid var(--ink);
+}
+
+.v5-panel h3 {
+  margin: 0;
+  max-width: 20ch;
+  font-size: clamp(20px, 2vw, 30px);
+  font-weight: 600;
+  line-height: 1.12;
+  letter-spacing: -0.02em;
+}
+
+.v5-panel p {
+  max-width: 46ch;
+  margin: 14px 0 0;
+  color: var(--ink-2);
+  font-size: 15px;
+  line-height: 1.6;
+}
+
+.v5-callout {
+  margin-top: 24px;
+  padding: 14px 16px 16px;
+  border: 1px solid var(--signal);
+  max-width: 44ch;
+}
+
+.v5-callout p {
+  margin: 0;
+  max-width: none;
+}
+
+.v5-callout-code {
+  font-family: var(--v5-mono), monospace;
+  font-size: 11.5px;
+  color: var(--signal);
+}
+
+.v5-callout-title {
+  margin-top: 6px !important;
+  font-weight: 600;
+  font-size: 15px;
+  color: var(--ink);
+}
+
+.v5-callout-text {
+  margin-top: 6px !important;
+  font-size: 14px;
+}
+
+.v5-panel-art {
+  margin: 0;
+}
+
+/* ведомость отделок */
+
+.v5-schedule {
+  display: grid;
+  grid-template-columns: minmax(0, 0.85fr) minmax(0, 1.15fr);
+  gap: clamp(24px, 4vw, 64px);
+  align-items: start;
+}
+
+.v5-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13.5px;
+}
+
+.v5-table th,
+.v5-table td {
+  padding: 13px 14px 13px 0;
+  text-align: left;
+  vertical-align: top;
+  border-bottom: 1px solid var(--guide);
+}
+
+.v5-table th {
+  border-bottom-color: var(--ink);
+  color: var(--ink-2);
+  font-weight: 400;
+}
+
+.v5-table td:first-child {
+  color: var(--signal);
+  width: 6ch;
+}
+
+.v5-table button {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-size: 16px;
+  cursor: pointer;
+  text-align: left;
+}
+
+.v5-table tr[data-on="true"] button {
+  color: var(--ink);
+  text-decoration: underline;
+  text-decoration-color: var(--signal);
+  text-decoration-thickness: 2px;
+}
+
+.v5-table tr:not([data-on="true"]) button {
+  color: var(--ink-2);
+}
+
+.v5-schedule-sheet {
+  margin: 0;
+  border: 1px solid var(--ink);
+  background: var(--sheet);
+}
+
+.v5-schedule-sheet img {
+  display: block;
+  width: 100%;
+  aspect-ratio: 16 / 10;
+  object-fit: contain;
+}
+
+.v5-schedule-sheet figcaption {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 10px 14px;
+  border-top: 1px solid var(--ink);
+  font-family: var(--v5-mono), monospace;
+  font-size: 11.5px;
+  color: var(--ink-2);
+}
+
+.v5-schedule-sheet figcaption span:first-child {
+  color: var(--signal);
+}
+
+.v5-buyers-text {
+  max-width: 56ch;
+  margin: 0;
+  padding-left: clamp(0px, 10vw, 150px);
+  color: var(--ink-2);
+  font-size: clamp(15px, 1.3vw, 19px);
+  line-height: 1.6;
+}
+
+/* ---------- финал ---------- */
+
+.v5-close {
+  position: relative;
+  padding: clamp(80px, 13vh, 150px) var(--gutter) clamp(120px, 20vh, 240px);
+  border-top: 1px solid var(--ink);
+  overflow: hidden;
+}
+
+.v5-close-terrain {
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: clamp(150px, 26vh, 260px);
+}
+
+.v5-close-inner {
+  position: relative;
+  z-index: 2;
+  display: grid;
+  justify-items: center;
+  text-align: center;
+}
+
+.v5-close h2 {
+  margin: 0;
+  max-width: 16ch;
+  font-weight: 700;
+  font-size: clamp(32px, 5.4vw, 86px);
+  line-height: 0.98;
+  letter-spacing: -0.03em;
+  text-transform: uppercase;
+  text-wrap: balance;
+}
+
+.v5-close .v5-cta-row {
+  justify-content: center;
+}
+
+.v5-footer {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 8px 24px;
+  padding: 16px var(--gutter);
+  border-top: 1px solid var(--ink);
+  font-size: 11.5px;
+  color: var(--ink-2);
+}
+
+/* ---------- узкие экраны ---------- */
+
+@media (hover: none) {
+  .v5-kbd {
+    display: none;
+  }
+}
+
+@media (max-width: 900px) {
+  .v5-hero-sheet,
+  .v5-problem-grid,
+  .v5-panel,
+  .v5-schedule {
+    grid-template-columns: 1fr;
+  }
+
+  .v5-problem-grid,
+  .v5-buyers-text {
+    padding-left: 0;
+  }
+
+  .v5-guides i:nth-child(3),
+  .v5-assembly-guides i:nth-child(3) {
+    display: none;
+  }
+
+  .v5-tabs {
+    grid-template-columns: 1fr;
+  }
+
+  .v5-tab {
+    border-right: 0;
+    border-bottom: 1px solid var(--ink);
+  }
+
+  .v5-tab:last-child {
+    border-bottom: 0;
+  }
+
+  .v5-assembly-notes {
+    flex-direction: column;
+    gap: 6px;
+    left: var(--gutter);
+    transform: none;
+    bottom: 54px;
+  }
+
+  .v5-coord-tr,
+  .v5-reg-tr {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .v5 * {
+    transition-duration: 0.01ms !important;
+  }
+}
+
+/* ---------- русская версия ----------
+   Кириллица шире латиницы и не терпит тесного трекинга в прописных.
+   Крупные кегли убавлены, трекинг ослаблен, длинным словам разрешён перенос,
+   колонки под термины расширены. */
+
+.v5[lang="ru"] .v5-hero-copy h1 {
+  max-width: 17ch;
+  font-size: clamp(29px, 3.9vw, 62px);
+  letter-spacing: -0.015em;
+}
+
+.v5[lang="ru"] .v5-section h2 {
+  max-width: 22ch;
+  font-size: clamp(23px, 2.8vw, 44px);
+  letter-spacing: -0.015em;
+}
+
+.v5[lang="ru"] .v5-close h2 {
+  max-width: 18ch;
+  font-size: clamp(28px, 4.6vw, 72px);
+  letter-spacing: -0.015em;
+}
+
+.v5[lang="ru"] .v5-lead,
+.v5[lang="ru"] .v5-problem-grid p,
+.v5[lang="ru"] .v5-panel p,
+.v5[lang="ru"] .v5-buyers-text {
+  hyphens: auto;
+}
+
+.v5[lang="ru"] .v5-gets > div {
+  grid-template-columns: minmax(0, 20ch) minmax(0, 1fr);
+}
+
+.v5[lang="ru"] .v5-table td:first-child {
+  width: 8ch;
+}
+
+.v5[lang="ru"] .v5-tab-label {
+  letter-spacing: 0;
+}
+
+.v5[lang="ru"] .v5-assembly-notes li {
+  letter-spacing: 0.02em;
+}
+
+@media (max-width: 900px) {
+  .v5[lang="ru"] .v5-gets > div {
+    grid-template-columns: 1fr;
+    gap: 4px;
+  }
+}

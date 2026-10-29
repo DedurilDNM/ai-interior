@@ -1,0 +1,554 @@
+/* AXON landing — «плоское и объёмное».
+   Палитра страницы намеренно ахроматична: единственный цвет приходит из
+   рендеров квартиры, поэтому переключение стилей читается как событие. */
+
+.ax {
+  --vellum: #e6e3db;
+  --plinth: #acaaa3;
+  --chalk: #f7f6f3;
+  --graphite: #24282c;
+  --lead: #6b6f73;
+  --hairline: #c9c6bd;
+
+  --shell: 1180px;
+  --gutter: clamp(20px, 5vw, 64px);
+
+  background: var(--vellum);
+  color: var(--graphite);
+  font-family: var(--font-text), ui-sans-serif, system-ui, sans-serif;
+  font-size: 17px;
+  line-height: 1.55;
+  -webkit-font-smoothing: antialiased;
+  overflow-x: clip;
+}
+
+.ax :is(h1, h2, h3) {
+  font-family: var(--font-display), ui-sans-serif, system-ui, sans-serif;
+  font-weight: 600;
+  letter-spacing: -0.025em;
+  line-height: 1.04;
+  margin: 0;
+  text-wrap: balance;
+}
+
+.ax p {
+  margin: 0;
+  max-width: 62ch;
+}
+
+.ax-shell {
+  max-width: var(--shell);
+  margin-inline: auto;
+  padding-inline: var(--gutter);
+}
+
+.ax :is(a, button):focus-visible {
+  outline: 2px solid var(--graphite);
+  outline-offset: 3px;
+}
+
+/* ---------- header ---------- */
+
+.ax-header {
+  position: relative;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  gap: 32px;
+  padding-block: 26px;
+}
+
+.ax-wordmark {
+  font-family: var(--font-display), sans-serif;
+  font-weight: 700;
+  font-size: 21px;
+  letter-spacing: 0.06em;
+  text-decoration: none;
+  margin-right: auto;
+}
+
+.ax-nav {
+  display: flex;
+  gap: 28px;
+  font-size: 15px;
+}
+
+.ax-nav a {
+  text-decoration: none;
+  color: var(--lead);
+}
+
+.ax-nav a:hover {
+  color: var(--graphite);
+}
+
+.ax-lang {
+  display: flex;
+  border: 1px solid var(--hairline);
+  font-size: 13px;
+  letter-spacing: 0.04em;
+}
+
+.ax-lang button {
+  padding: 5px 10px;
+  background: none;
+  border: 0;
+  cursor: pointer;
+  color: var(--lead);
+  font: inherit;
+}
+
+.ax-lang button[aria-pressed="true"] {
+  background: var(--graphite);
+  color: var(--chalk);
+}
+
+/* ---------- buttons ---------- */
+
+.ax-btn {
+  display: inline-block;
+  padding: 13px 22px;
+  border-radius: 2px;
+  font-size: 16px;
+  font-weight: 500;
+  text-decoration: none;
+  cursor: pointer;
+  border: 1px solid var(--graphite);
+  transition: background-color 0.16s, color 0.16s;
+}
+
+.ax-btn-primary {
+  background: var(--graphite);
+  color: var(--chalk);
+}
+
+.ax-btn-primary:hover {
+  background: #14171a;
+}
+
+.ax-btn-ghost {
+  background: none;
+  color: var(--graphite);
+}
+
+.ax-btn-ghost:hover {
+  background: rgba(36, 40, 44, 0.07);
+}
+
+/* ---------- hero ---------- */
+
+.ax-hero {
+  padding-block: clamp(48px, 9vh, 104px) clamp(40px, 7vh, 72px);
+}
+
+.ax-hero h1 {
+  font-size: clamp(2.6rem, 6.4vw, 5.1rem);
+  max-width: 15ch;
+}
+
+.ax-hero-sub {
+  margin-top: 26px;
+  font-size: clamp(1.0625rem, 1.5vw, 1.25rem);
+  color: var(--lead);
+  max-width: 48ch;
+}
+
+.ax-hero-actions {
+  margin-top: 36px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+/* ---------- сборка, привязанная к скроллу ---------- */
+
+.ax-stage {
+  position: relative;
+  height: 260vh;
+}
+
+.ax-stage-pin {
+  position: sticky;
+  top: 0;
+  height: 100vh;
+  overflow: hidden;
+  display: grid;
+  place-items: center;
+}
+
+.ax-stage canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.ax-stage-caption {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: clamp(28px, 6vh, 64px);
+  pointer-events: none;
+}
+
+.ax-stage-caption p {
+  font-family: var(--font-display), sans-serif;
+  font-size: clamp(1.25rem, 2.4vw, 1.9rem);
+  font-weight: 500;
+  letter-spacing: -0.02em;
+  line-height: 1.15;
+  max-width: 24ch;
+  transition: opacity 0.3s ease;
+}
+
+/* ---------- стили ---------- */
+
+.ax-styles {
+  background: var(--plinth);
+  padding-block: clamp(64px, 11vh, 128px);
+}
+
+.ax-styles-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 0.85fr) minmax(0, 1.15fr);
+  gap: clamp(28px, 4.5vw, 64px);
+  align-items: center;
+}
+
+.ax-styles h2 {
+  font-size: clamp(2rem, 3.6vw, 3rem);
+  max-width: 14ch;
+}
+
+.ax-styles-lead {
+  margin-top: 20px;
+  color: #43474b;
+  max-width: 40ch;
+}
+
+.ax-switcher {
+  margin-top: 32px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.ax-switcher button {
+  padding: 11px 20px;
+  font: inherit;
+  font-size: 15px;
+  border: 1px solid rgba(36, 40, 44, 0.45);
+  background: none;
+  color: var(--graphite);
+  cursor: pointer;
+  transition: background-color 0.16s, color 0.16s, border-color 0.16s;
+}
+
+.ax-switcher button:hover {
+  border-color: var(--graphite);
+}
+
+.ax-switcher button[aria-pressed="true"] {
+  background: var(--graphite);
+  border-color: var(--graphite);
+  color: var(--chalk);
+}
+
+/* Кадр обрезан по бокам: в исходных рендерах квартира занимает лишь среднюю
+   половину ширины, и при полном кадре слева зияла бы пустота. */
+.ax-style-frame {
+  position: relative;
+  aspect-ratio: 1.2;
+  overflow: hidden;
+}
+
+.ax-style-frame img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  opacity: 0;
+  transition: opacity 0.42s ease;
+}
+
+.ax-style-frame img[data-active="true"] {
+  opacity: 1;
+}
+
+/* мягкая опора под макетом — в рендерах тени нет */
+.ax-style-frame::after {
+  content: "";
+  position: absolute;
+  left: 17%;
+  width: 66%;
+  bottom: 3.5%;
+  height: 7%;
+  background: radial-gradient(
+    ellipse at center,
+    rgba(28, 30, 32, 0.32),
+    rgba(28, 30, 32, 0) 70%
+  );
+  filter: blur(7px);
+  pointer-events: none;
+}
+
+/* ---------- как это работает ---------- */
+
+.ax-how {
+  padding-block: clamp(64px, 11vh, 128px);
+}
+
+.ax-how h2 {
+  font-size: clamp(2rem, 4.2vw, 3.4rem);
+  max-width: 14ch;
+}
+
+.ax-steps {
+  margin-top: clamp(40px, 6vh, 72px);
+  display: grid;
+  gap: clamp(36px, 5vh, 60px);
+}
+
+.ax-step {
+  display: grid;
+  grid-template-columns: 4.5rem 1fr;
+  gap: 8px 24px;
+  align-items: start;
+  border-top: 1px solid var(--hairline);
+  padding-top: 22px;
+}
+
+.ax-step-n {
+  font-family: var(--font-display), sans-serif;
+  font-size: 3rem;
+  font-weight: 500;
+  line-height: 0.82;
+  color: var(--hairline);
+}
+
+.ax-step h3 {
+  font-size: 1.5rem;
+}
+
+.ax-step p {
+  margin-top: 10px;
+  color: var(--lead);
+  max-width: 54ch;
+}
+
+/* ---------- что получает клиент ---------- */
+
+.ax-get {
+  background: var(--graphite);
+  color: var(--chalk);
+  padding-block: clamp(64px, 11vh, 128px);
+}
+
+.ax-get h2 {
+  font-size: clamp(2rem, 4.2vw, 3.4rem);
+  max-width: 16ch;
+}
+
+.ax-get-list {
+  margin: clamp(36px, 5vh, 60px) 0 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 1px;
+  background: rgba(247, 246, 243, 0.16);
+  border: 1px solid rgba(247, 246, 243, 0.16);
+}
+
+.ax-get-list li {
+  background: var(--graphite);
+  padding: 26px 24px 30px;
+}
+
+.ax-get-list h3 {
+  font-size: 1.1875rem;
+}
+
+.ax-get-list p {
+  margin-top: 8px;
+  font-size: 15px;
+  color: rgba(247, 246, 243, 0.62);
+}
+
+/* ---------- тарифы ---------- */
+
+.ax-pricing {
+  padding-block: clamp(64px, 11vh, 128px);
+}
+
+.ax-pricing h2 {
+  font-size: clamp(2rem, 4.2vw, 3.4rem);
+  max-width: 14ch;
+}
+
+.ax-plans {
+  margin-top: clamp(40px, 6vh, 64px);
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(290px, 1fr));
+  gap: clamp(20px, 3vw, 36px);
+}
+
+.ax-plan {
+  border: 1px solid var(--hairline);
+  padding: 30px 28px 34px;
+  display: flex;
+  flex-direction: column;
+}
+
+.ax-plan-featured {
+  border-color: var(--graphite);
+  border-width: 2px;
+}
+
+.ax-plan h3 {
+  font-size: 1.375rem;
+}
+
+.ax-plan-price {
+  margin-top: 14px;
+  font-family: var(--font-display), sans-serif;
+  font-size: 2.25rem;
+  font-weight: 600;
+  letter-spacing: -0.03em;
+  line-height: 1;
+}
+
+.ax-plan-price span {
+  font-size: 1rem;
+  font-weight: 400;
+  color: var(--lead);
+  letter-spacing: 0;
+}
+
+.ax-plan ul {
+  margin: 24px 0 28px;
+  flex: 1;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 11px;
+  font-size: 15.5px;
+  color: var(--lead);
+}
+
+.ax-plan li {
+  padding-left: 18px;
+  position: relative;
+}
+
+.ax-plan li::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 0.62em;
+  width: 7px;
+  height: 1px;
+  background: var(--lead);
+}
+
+.ax-plan .ax-btn {
+  width: 100%;
+  text-align: center;
+}
+
+/* ---------- футер ---------- */
+
+.ax-footer {
+  border-top: 1px solid var(--hairline);
+  padding-block: clamp(48px, 8vh, 88px) 40px;
+}
+
+.ax-footer h2 {
+  font-size: clamp(1.6rem, 3vw, 2.4rem);
+  max-width: 18ch;
+}
+
+.ax-footer-lead {
+  margin-top: 16px;
+  color: var(--lead);
+}
+
+.ax-footer-mail {
+  display: inline-block;
+  margin-top: 22px;
+  font-family: var(--font-display), sans-serif;
+  font-size: clamp(1.25rem, 2.6vw, 1.9rem);
+  font-weight: 500;
+  letter-spacing: -0.02em;
+  text-decoration: none;
+  border-bottom: 2px solid var(--graphite);
+  padding-bottom: 2px;
+}
+
+.ax-footer-base {
+  margin-top: clamp(48px, 8vh, 80px);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px 28px;
+  font-size: 14px;
+  color: var(--lead);
+}
+
+.ax-footer-base span:first-child {
+  margin-right: auto;
+}
+
+/* ---------- узкие экраны ---------- */
+
+@media (max-width: 760px) {
+  .ax {
+    font-size: 16px;
+  }
+
+  .ax-header {
+    flex-wrap: wrap;
+    gap: 14px 20px;
+  }
+
+  .ax-nav {
+    order: 3;
+    width: 100%;
+    gap: 20px;
+  }
+
+  .ax-stage {
+    height: 200vh;
+  }
+
+  .ax-styles-grid {
+    grid-template-columns: 1fr;
+    gap: 32px;
+  }
+
+  .ax-step {
+    grid-template-columns: 1fr;
+    gap: 4px;
+  }
+
+  .ax-step-n {
+    font-size: 2rem;
+  }
+}
+
+/* ---------- уважение к prefers-reduced-motion ---------- */
+
+@media (prefers-reduced-motion: reduce) {
+  .ax-stage {
+    height: auto;
+  }
+
+  .ax-stage-pin {
+    position: static;
+    height: auto;
+    aspect-ratio: 16 / 9;
+  }
+
+  .ax * {
+    transition-duration: 0.01ms !important;
+  }
+}
