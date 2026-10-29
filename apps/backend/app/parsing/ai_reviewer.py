@@ -70,13 +70,24 @@ def _wall_axis(wall):
     return float(ax), float(ay), float(bx), float(by)
 
 
+def _cross_ink(gray, x, y, nx, ny, ts):
+    """
+    Тушь в точках x,y + t·(nx,ny). Точки ЗА КАДРОМ отбрасываются, а не
+    прижимаются к краю: иначе тёмная крайняя строка (рамка листа) размножалась
+    и давала ложную «заливку» и тушь «с обеих сторон» — рамку на плане 22896745
+    CV признавал стеной (wall_frac 1.0).
+    """
+    H, W = gray.shape
+    xs = np.round(x + nx * ts).astype(int)
+    ys = np.round(y + ny * ts).astype(int)
+    inside = (xs >= 0) & (xs < W) & (ys >= 0) & (ys < H)
+    return gray[ys[inside], xs[inside]] < DARK_VAL
+
+
 def _strip_dark(gray, x, y, nx, ny, half):
     """Доля чернил в поперечной полосе (нормаль nx,ny, полуширина half) в точке x,y."""
-    H, W = gray.shape
-    ts = np.arange(-half, half + 1)
-    xs = np.clip(np.round(x + nx * ts).astype(int), 0, W - 1)
-    ys = np.clip(np.round(y + ny * ts).astype(int), 0, H - 1)
-    return float(np.mean(gray[ys, xs] < DARK_VAL))
+    ink = _cross_ink(gray, x, y, nx, ny, np.arange(-half, half + 1))
+    return float(np.mean(ink)) if ink.size else 0.0
 
 
 def _strip_wall_like(gray, x, y, nx, ny, thickness):
@@ -91,15 +102,9 @@ def _strip_wall_like(gray, x, y, nx, ny, thickness):
     """
     if _strip_dark(gray, x, y, nx, ny, int(max(thickness / 2.0 + 2, 4))) >= STRIP_DARK_FRAC:
         return True
-    H, W = gray.shape
     reach = int(max(thickness, 6))  # толщина YOLO неточная — контур ищем с запасом
-
-    def ink(ts):
-        xs = np.clip(np.round(x + nx * ts).astype(int), 0, W - 1)
-        ys = np.clip(np.round(y + ny * ts).astype(int), 0, H - 1)
-        return bool(np.any(gray[ys, xs] < DARK_VAL))
-
-    return ink(np.arange(-reach, -1)) and ink(np.arange(2, reach + 1))
+    return (bool(np.any(_cross_ink(gray, x, y, nx, ny, np.arange(-reach, -1))))
+            and bool(np.any(_cross_ink(gray, x, y, nx, ny, np.arange(2, reach + 1)))))
 
 
 def segment_wall_fraction(gray, a, b, thickness, step=2.0):
@@ -136,15 +141,12 @@ def segment_line_px(gray, a, b, reach):
     if length < 1:
         return 0
     ux, uy = (bx - ax) / length, (by - ay) / length
-    H, W = gray.shape
     ts = np.arange(-reach, reach + 1)
     runs = []
     for t in np.linspace(0.05, 0.95, 40):
         x, y = ax + (bx - ax) * t, ay + (by - ay) * t
-        xs = np.clip(np.round(x - uy * ts).astype(int), 0, W - 1)
-        ys = np.clip(np.round(y + ux * ts).astype(int), 0, H - 1)
         best = cur = 0
-        for dark in gray[ys, xs] < DARK_VAL:
+        for dark in _cross_ink(gray, x, y, -uy, ux, ts):
             cur = cur + 1 if dark else 0
             best = max(best, cur)
         runs.append(best)

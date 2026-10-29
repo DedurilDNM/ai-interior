@@ -226,6 +226,20 @@ def test_thin_partition_not_removed_automatically():
     assert "wall_6" in [w["id"] for w in nw]
 
 
+def test_sheet_border_at_image_edge_is_not_a_wall():
+    # рамка листа 2 px в последних строках кадра (как на плане 22896745): точки
+    # за краем не должны «размножать» тёмную крайнюю строку
+    img, walls, doors, windows = make_plan()
+    img[-2:, :] = 0
+    H, W = img.shape[:2]
+    walls = walls + [{"id": "wall_6", "start": [5, H - 2], "end": [W - 5, H - 2], "thickness": T}]
+    reply = {"verdicts": [{"id": "W6", "verdict": "remove", "reason": "sheet border"}]}
+    nw, _, _, audit = AIReviewer(FakeClient(reply)).review(img, walls, doors, windows)
+    d = by_id(audit)["W6"]
+    assert d["status"] == "applied", d
+    assert d["cv"]["wall_frac"] < 0.25 and d["cv"]["line_px"] <= 2
+
+
 def test_wall_removal_only_suggested_when_style_uncheckable():
     # стены «нарисованы» белым (или YOLO сдвинут): CV не подтвердит ни одну —
     # значит и удаление по нему подтверждать нельзя
