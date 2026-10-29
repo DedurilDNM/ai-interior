@@ -150,8 +150,13 @@ class VLMClient:
             if resp.status_code == 429 or resp.status_code >= 500:
                 last_err = f"HTTP {resp.status_code} {code}".strip()
                 logger.warning(f"VLM attempt {attempt}: {last_err}")
+                wait = _retry_after(resp)
+                if wait is not None and wait > self.max_wait_s:
+                    # дневная квота (Gemini free: 20 запросов/сутки, retryDelay ~14 ч):
+                    # ретраи её только сжигают — каждый повтор тоже запрос
+                    raise VLMUnavailable(f"квота исчерпана, повтор через {wait / 3600:.1f} ч "
+                                         f"(HTTP {resp.status_code})")
                 if attempt <= self.max_retries:
-                    wait = _retry_after(resp)
                     if wait is None:
                         wait = 15.0 * attempt
                     self._sleep(min(max(wait, 1.0), self.max_wait_s))

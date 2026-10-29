@@ -291,6 +291,16 @@ def test_client_reads_google_retry_delay_from_body():
     assert sleeps == [37.0]
 
 
+def test_client_daily_quota_not_retried():
+    # retryDelay 49773s = дневная квота: повторы её только сжигают
+    sleeps = []
+    body = [{"error": {"code": 429, "details": [{"retryDelay": "49773s"}]}}]
+    c = client([FakeResp(429, body), OK], sleeps)
+    with pytest.raises(VLMUnavailable, match="квота"):
+        c.ask_json("p", b"png")
+    assert c._session.calls == 1 and sleeps == []
+
+
 def test_client_default_backoff_without_hint():
     sleeps = []
     c = client([FakeResp(503, [{"error": {"code": 503}}]), FakeResp(503, {}), OK], sleeps)
