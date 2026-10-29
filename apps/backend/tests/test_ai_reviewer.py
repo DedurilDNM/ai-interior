@@ -162,7 +162,7 @@ def test_calibration_gates_suggestions():
     assert ok["calibration"]["trusted"] and ok["calibration"]["max_err_grid"] <= 1
     assert [s["status"] for s in ok["suggestions"]] == ["suggested", "suggested"]
     # предложенная стена лежит на настоящей левой стене → CV её подтверждает
-    assert ok["suggestions"][0]["cv"]["dark_frac"] > 0.9
+    assert ok["suggestions"][0]["cv"]["wall_frac"] > 0.9
 
     bad = AIReviewer(FakeClient(reply_for(img, walls, doors, windows, calib_shift=80))).review(img, walls, doors, windows)[3]
     assert not bad["calibration"]["trusted"]
@@ -190,6 +190,42 @@ def test_duplicates_removed_but_one_kept():
     assert "wall_2" in [w["id"] for w in nw] and "wall_6" not in [w["id"] for w in nw]
 
 
+def test_outline_walls_recognized():
+    # технический чертёж: стены — двойной контур, внутри белое (как план 22896745)
+    img = np.full((600, 800, 3), 255, np.uint8)
+    for off in (-6, 6):
+        cv2.rectangle(img, (100 + off, 100 + off), (700 - off, 500 - off), (0, 0, 0), 1)
+    cv2.line(img, (100, 560), (700, 560), (0, 0, 0), 1)  # размерная линия
+    cv2.line(img, (0, 595), (799, 595), (0, 0, 0), 1)    # рамка листа
+    walls = [{"id": f"wall_{i + 1}", "start": a, "end": b, "thickness": 12} for i, (a, b) in enumerate([
+        ([100, 100], [700, 100]), ([700, 100], [700, 500]), ([700, 500], [100, 500]), ([100, 500], [100, 100]),
+        ([100, 560], [700, 560]), ([0, 595], [799, 595])])]
+    reply = {"verdicts": [{"id": f"W{i}", "verdict": "remove"} for i in (1, 5, 6)]}
+    nw, _, _, audit = AIReviewer(FakeClient(reply)).review(img, walls, [], [])
+    d = by_id(audit)
+    assert d["W1"]["status"] == "rejected_cv" and d["W1"]["cv"]["wall_frac"] > 0.9
+    assert d["W5"]["status"] == "applied" and d["W6"]["status"] == "applied"
+    assert [w["id"] for w in nw] == ["wall_1", "wall_2", "wall_3", "wall_4"]
+    assert audit["walls_checked"] == 3
+
+
+def test_thin_partition_not_removed_automatically():
+    # перегородка одной линией 4 px: ни заливки, ни контура — но это не размерная
+    # линия (1 px). Удалять её по слову модели нельзя, только предложить.
+    # Ось YOLO сдвинута от линии на 5 px, как на реальных планах (на оси линия
+    # дала бы тушь по обе стороны и считалась бы стеной — тоже безопасно).
+    img, walls, doors, windows = make_plan()
+    cv2.line(img, (405, 106), (405, 494), (0, 0, 0), 4)
+    walls = walls + [{"id": "wall_6", "start": [400, 106], "end": [400, 494], "thickness": T}]
+    reply = {"verdicts": [{"id": "W6", "verdict": "remove", "reason": "furniture"},
+                          {"id": "W5", "verdict": "remove", "reason": "dimension line"}]}
+    nw, _, _, audit = AIReviewer(FakeClient(reply)).review(img, walls, doors, windows)
+    d = by_id(audit)
+    assert d["W6"]["status"] == "suggested" and d["W6"]["cv"]["line_px"] >= 3
+    assert d["W5"]["status"] == "applied" and d["W5"]["cv"]["line_px"] <= 1
+    assert "wall_6" in [w["id"] for w in nw]
+
+
 def test_wall_removal_only_suggested_when_style_uncheckable():
     # стены «нарисованы» белым (или YOLO сдвинут): CV не подтвердит ни одну —
     # значит и удаление по нему подтверждать нельзя
@@ -198,7 +234,7 @@ def test_wall_removal_only_suggested_when_style_uncheckable():
     reply = {"verdicts": [{"id": "W5", "verdict": "remove", "reason": "dimension line"}]}
     nw, _, _, audit = AIReviewer(FakeClient(reply)).review(img, walls, doors, windows)
     d = by_id(audit)["W5"]
-    assert d["status"] == "suggested" and d["cv"]["style_dark_share"] == 0.0
+    assert d["status"] == "suggested" and d["cv"]["style_wall_share"] == 0.0
     assert len(nw) == 5
 
 

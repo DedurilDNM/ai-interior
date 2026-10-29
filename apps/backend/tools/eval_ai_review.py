@@ -137,6 +137,7 @@ def main():
         if audit.get("status") == "ok":
             row.update(audit["summary"])
             row["missing"] = len(audit["suggestions"])
+            row["walls_checked"] = audit.get("walls_checked")
             row["calib_err"] = audit["calibration"]["max_err_grid"]
             row["calib_trusted"] = audit["calibration"]["trusted"]
             row["cached"] = audit.get("cached")
@@ -155,7 +156,7 @@ def main():
             json.dump(audit, f, ensure_ascii=False, indent=1)
         rows.append(row)
         print(f"{h[:8]} {row['status']:8} W{row['walls']} D{row['doors']} O{row['windows']} "
-              f"applied={row.get('applied', '-')} rejected={row.get('rejected_cv', '-')} "
+              f"applied={row.get('applied', '-')} rejected={row.get('rejected_cv', '-')} suggested={row.get('suggested', '-')} checked={row.get('walls_checked', '-')} "
               f"calib={row.get('calib_err', '-')} {row.get('latency_s', '-')}s {row.get('reason', '')}"
               .encode("ascii", "replace").decode())
 

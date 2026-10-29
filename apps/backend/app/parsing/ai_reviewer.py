@@ -40,14 +40,15 @@ from app.parsing.vlm_client import VLMUnavailable
 
 logger = logging.getLogger(__name__)
 
-PROMPT_VERSION = 2
+PROMPT_VERSION = 3
 GRID = 1000              # модель видит координаты 0..1000 по каждой оси
 RENDER_MAX_SIDE = 1600   # картинка для модели: крупно, но без лишних токенов
 
 # CV-пороги — те же, что у _refine_openings_from_image (одна физика картинки)
 DARK_VAL = 120           # пиксель темнее этого = чернила
 STRIP_DARK_FRAC = 0.45   # поперечная полоса «тёмная», если чернил ≥ 45%
-WALL_PRESENT_FRAC = 0.5  # стена ЕСТЬ на картинке, если тёмная ≥ 50% длины
+WALL_PRESENT_FRAC = 0.5  # стена ЕСТЬ на картинке, если похожа на стену ≥ 50% длины
+WALL_ABSENT_FRAC = 0.25  # стены НЕТ — только если похожа < 25% длины (между — неясно)
 OPENING_LIGHT_FRAC = 0.5 # проём ЕСТЬ, если в его окрестности ≥ 50% «светлых» полос
 
 # Калибровка: ошибка модели в единицах сетки (4% кадра). Больше → её примерным
@@ -78,10 +79,33 @@ def _strip_dark(gray, x, y, nx, ny, half):
     return float(np.mean(gray[ys, xs] < DARK_VAL))
 
 
-def segment_dark_fraction(gray, a, b, thickness, step=2.0):
+def _strip_wall_like(gray, x, y, nx, ny, thickness):
     """
-    Доля длины отрезка a→b, на которой поперёк него лежит «тёмная» полоса.
-    Сплошная стена ≈ 1.0, размерная линия/текст/пустота ≈ 0.
+    Похоже ли сечение в точке x,y на стену. Две улики:
+    * заливка — поперечная полоса в основном тёмная (стены залиты тушью/серым);
+    * контур — тушь есть ПО ОБЕ стороны от осевой (стены нарисованы двумя
+      тонкими линиями, внутри белое — технические чертежи, замерено на плане
+      22896745: под осью YOLO-стен там фон 254).
+    Размерная линия, рамка листа, край мебели — одна линия: ни заливки, ни
+    туши с двух сторон. Центр ±1 px не смотрим — там может лежать сама линия.
+    """
+    if _strip_dark(gray, x, y, nx, ny, int(max(thickness / 2.0 + 2, 4))) >= STRIP_DARK_FRAC:
+        return True
+    H, W = gray.shape
+    reach = int(max(thickness, 6))  # толщина YOLO неточная — контур ищем с запасом
+
+    def ink(ts):
+        xs = np.clip(np.round(x + nx * ts).astype(int), 0, W - 1)
+        ys = np.clip(np.round(y + ny * ts).astype(int), 0, H - 1)
+        return bool(np.any(gray[ys, xs] < DARK_VAL))
+
+    return ink(np.arange(-reach, -1)) and ink(np.arange(2, reach + 1))
+
+
+def segment_wall_fraction(gray, a, b, thickness, step=2.0):
+    """
+    Доля длины отрезка a→b, на которой сечение похоже на стену (заливка или
+    двойной контур). Настоящая стена ≈ 1.0, размерная линия/текст/пустота ≈ 0.
     """
     ax, ay = a
     bx, by = b
@@ -90,14 +114,41 @@ def segment_dark_fraction(gray, a, b, thickness, step=2.0):
         return 0.0
     ux, uy = (bx - ax) / length, (by - ay) / length
     nx, ny = -uy, ux
-    half = int(max(thickness / 2.0 + 2, 4))
     n = max(int(length / step), 1)
-    dark = 0
+    hits = 0
     for i in range(n + 1):
         t = i / n
-        if _strip_dark(gray, ax + (bx - ax) * t, ay + (by - ay) * t, nx, ny, half) >= STRIP_DARK_FRAC:
-            dark += 1
-    return dark / (n + 1)
+        if _strip_wall_like(gray, ax + (bx - ax) * t, ay + (by - ay) * t, nx, ny, thickness):
+            hits += 1
+    return hits / (n + 1)
+
+
+def segment_line_px(gray, a, b, reach):
+    """
+    Толщина самой толстой линии туши поперёк отрезка (75-й перцентиль по длине), px.
+    Размерные линии и рамка листа — 1-2 px, перегородка одной линией — 3-8 px
+    (замерено на 4 планах). Перегородку CV «стеной» не признаёт (ни заливки, ни
+    двойного контура), поэтому без этой меры её удаление прошло бы как ложной.
+    """
+    ax, ay = a
+    bx, by = b
+    length = math.hypot(bx - ax, by - ay)
+    if length < 1:
+        return 0
+    ux, uy = (bx - ax) / length, (by - ay) / length
+    H, W = gray.shape
+    ts = np.arange(-reach, reach + 1)
+    runs = []
+    for t in np.linspace(0.05, 0.95, 40):
+        x, y = ax + (bx - ax) * t, ay + (by - ay) * t
+        xs = np.clip(np.round(x - uy * ts).astype(int), 0, W - 1)
+        ys = np.clip(np.round(y + ux * ts).astype(int), 0, H - 1)
+        best = cur = 0
+        for dark in gray[ys, xs] < DARK_VAL:
+            cur = cur + 1 if dark else 0
+            best = max(best, cur)
+        runs.append(best)
+    return float(np.percentile(runs, 75))
 
 
 def _nearest_wall(pos, walls):
@@ -322,19 +373,27 @@ Detected elements (grid coordinates):
 {elements}
 
 Tasks:
-1. Find detections that are WRONG. For each wrong one give a verdict:
-   - "remove": not a real element (dimension line, text, furniture, hatching,
-     arrow, frame or anything outside the apartment, duplicate of another one);
-   - "retype": a real opening of another type (door that is a window or vice versa),
-     set "new_type" to "door" or "window".
-   Do NOT list correct elements. When unsure, do not list the element.
-2. List clearly MISSING walls, doors, windows that are drawn on the plan but not detected.
-3. Calibration: find {calib} on the image and report the grid coordinates of the
+1. Check EVERY wall W# one by one and give each a verdict "keep" or "remove".
+   A real wall is a thick band of the plan drawing: filled (dark/grey/hatched) or
+   drawn as two parallel lines. Verdict "remove" if the magenta line lies on:
+   a dimension line (thin line with ticks/arrows and numbers), the sheet border
+   or frame, a table/legend/title block, furniture or fixtures (sofa, bed, kitchen
+   counter, bathtub, wardrobe), text, or anything outside the apartment outline;
+   or if it duplicates another wall. Every wrong removal is caught later by an
+   independent check of the image, so do not hold back on doubtful walls.
+2. For doors D# and windows O#, list only the wrong ones:
+   - "remove": not an opening in a wall (furniture, text, duplicate of another one);
+   - "retype": a real opening of the other type (door that is a window or vice
+     versa), set "new_type" to "door" or "window".
+3. List clearly MISSING walls, doors, windows that are drawn on the plan but not detected.
+4. Calibration: find {calib} on the image and report the grid coordinates of the
    centre of each (wall: middle of its magenta line; door/window: centre of its circle).
 
 Answer with ONLY a JSON object, no other text:
 {{"calibration": [{{"id": "W1", "center": [x, y]}}],
- "verdicts": [{{"id": "W5", "verdict": "remove", "reason": "dimension line"}},
+ "verdicts": [{{"id": "W1", "verdict": "keep"}},
+              {{"id": "W2", "verdict": "remove", "reason": "dimension line"}},
+              ...one entry for every wall...,
               {{"id": "D2", "verdict": "retype", "new_type": "window", "reason": "..."}}],
  "missing": [{{"type": "wall", "from": [x, y], "to": [x, y], "reason": "..."}},
              {{"type": "door", "at": [x, y], "reason": "..."}}]}}
@@ -419,13 +478,13 @@ def _wall_twin(key, item, walls, removed, cover=0.8):
 
 def walls_checkable(gray, walls):
     """
-    Можно ли на этом чертеже проверять стены по тёмной полосе. Если большинство
-    стен YOLO лежат НЕ на тёмном (белые стены, контурный стиль, сдвиг) — CV
+    Можно ли на этом чертеже проверять стены по изображению. Если большинство
+    стен YOLO не похожи на стену ни заливкой, ни контуром (сдвиг, редкий стиль) — CV
     «не подтвердит» любую стену, и удаление применялось бы вслепую.
     """
     if not walls:
         return False, 0.0
-    dark = [segment_dark_fraction(gray, w["start"], w["end"], float(w.get("thickness", 10))) >= WALL_PRESENT_FRAC
+    dark = [segment_wall_fraction(gray, w["start"], w["end"], float(w.get("thickness", 10))) >= WALL_PRESENT_FRAC
             for w in walls]
     share = float(np.mean(dark))
     return share >= 0.5, share
@@ -452,10 +511,10 @@ def verify_verdicts(reply, gray, marks, walls, doors, windows):
             d["new_type"] = new_type
 
         if typ == "wall":
-            frac = segment_dark_fraction(gray, item["start"], item["end"], float(item.get("thickness", 10)))
+            frac = segment_wall_fraction(gray, item["start"], item["end"], float(item.get("thickness", 10)))
             if checkable is None:
                 checkable = walls_checkable(gray, walls)
-            d["cv"] = {"dark_frac": round(frac, 2), "style_dark_share": round(checkable[1], 2)}
+            d["cv"] = {"wall_frac": round(frac, 2), "style_wall_share": round(checkable[1], 2)}
             twin = _wall_twin((typ, idx), item, walls, removed) if verdict == "remove" else None
             if verdict == "retype":
                 d["status"], d["why"] = "suggested", "смена типа стены — только предложение (режим A)"
@@ -466,9 +525,19 @@ def verify_verdicts(reply, gray, marks, walls, doors, windows):
             elif not checkable[0]:
                 d["status"], d["why"] = "suggested", "стиль чертежа не даёт проверить стены по изображению"
             elif frac >= WALL_PRESENT_FRAC:
-                d["status"], d["why"] = "rejected_cv", "на изображении вдоль стены сплошная тёмная полоса"
+                d["status"], d["why"] = "rejected_cv", "изображение подтверждает стену (заливка или двойной контур)"
             else:
-                d["status"], d["why"] = "applied", "изображение не подтверждает стену"
+                H, W = gray.shape
+                line_px = segment_line_px(gray, item["start"], item["end"],
+                                          int(max(float(item.get("thickness", 10)), 6)))
+                thick_line = max(3, round(0.004 * min(H, W)))  # толще аннотаций
+                d["cv"]["line_px"] = line_px
+                if frac < WALL_ABSENT_FRAC and line_px < thick_line:
+                    d["status"], d["why"] = "applied", "изображение не подтверждает стену"
+                elif line_px >= thick_line:
+                    d["status"], d["why"] = "suggested", f"под линией толстая линия ({line_px:.0f} px) — может быть перегородка"
+                else:
+                    d["status"], d["why"] = "suggested", "изображение не даёт уверенности"
         else:
             on_wall, light = opening_evidence(gray, item, walls)
             d["cv"] = {"on_wall": on_wall, "light_frac": round(light, 2)}
@@ -510,7 +579,7 @@ def collect_suggestions(reply, gray, frame, calibration):
                 continue
             pa, pb = frame.to_px(*a), frame.to_px(*b)
             s.update({"start": [round(c, 1) for c in pa], "end": [round(c, 1) for c in pb],
-                      "cv": {"dark_frac": round(segment_dark_fraction(gray, pa, pb, 10.0), 2)}})
+                      "cv": {"wall_frac": round(segment_wall_fraction(gray, pa, pb, 10.0), 2)}})
         else:
             at = _pt(m.get("at"))
             if at is None:
@@ -631,7 +700,12 @@ class AIReviewer:
                      decisions=decisions, suggestions=suggestions,
                      image_size=[W, H], elapsed_s=round(time.time() - t0, 1),
                      summary={s: sum(1 for d in decisions if d["status"] == s)
-                              for s in ("applied", "rejected_cv", "rejected_invalid", "suggested")})
+                              for s in ("applied", "rejected_cv", "rejected_invalid", "suggested")},
+                     # сколько стен модель реально разобрала (промпт требует все):
+                     # мало → она отписалась, а не проверила
+                     walls_checked=len({v["id"] for v in _items(reply, "verdicts")
+                                        if isinstance(v.get("id"), str) and v["id"] in marks
+                                        and marks[v["id"]][0] == "wall"}))
         logger.info(f"AI review: {audit['summary']}, missing={len(suggestions)}, "
                     f"calib={calibration['max_err_grid']} trusted={calibration['trusted']}")
         return new_walls, new_doors, new_windows, audit
