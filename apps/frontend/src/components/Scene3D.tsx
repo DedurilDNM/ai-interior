@@ -10,6 +10,10 @@ import { useMemo } from "react";
 // Вернуть стекло = поставить true.
 const SHOW_WINDOW_GLASS = false;
 
+// Мебель пока выключена: фокус — стены, окна и дверные проёмы, расстановка
+// мебели ещё не сделана. Вернуть мебель = поставить true.
+const SHOW_FURNITURE = false;
+
 const ROOM_FLOOR_COLORS: Record<string, string> = {
   living_room: "#E8E0F0",
   bedroom: "#E0E8F0",
@@ -217,7 +221,7 @@ function Scene({ data }: { data: SceneData }) {
   ),
   ...data.doors.map(d => d.x),
   ...data.windows.map(w => w.x),
-  ...data.furniture.map(f => f.x)
+  ...(SHOW_FURNITURE ? data.furniture.map(f => f.x) : [])
 ];
 
 const allZ = [
@@ -226,7 +230,7 @@ const allZ = [
   ),
   ...data.doors.map(d => d.z),
   ...data.windows.map(w => w.z),
-  ...data.furniture.map(f => f.z)
+  ...(SHOW_FURNITURE ? data.furniture.map(f => f.z) : [])
 ];
 
   const centerX =
@@ -360,7 +364,7 @@ const allZ = [
         <Opening key={`op_${i}`} opening={op} ceiling={data.wall_height || 2.8} />
       ))}
 
-      {data.furniture.map((item: any) => (
+      {SHOW_FURNITURE && data.furniture.map((item: any) => (
         <FurnitureItem key={item.id} item={item} />
       ))}
     </>
