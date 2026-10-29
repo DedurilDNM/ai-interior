@@ -117,6 +117,11 @@ def update_parsed_plan(project_id: str, data: ParsedPlanUpdate, db: Session = De
                 new_data["openings"] = openings
         except Exception as e:
             logger.warning(f"render_walls regen on update failed: {e}")
+        # Аудит ИИ-судьи фронт тоже не присылает — переносим серверный, иначе
+        # Confirm стирал бы след правок ИИ (он же — разметка для дообучения).
+        ex_review = (parsed.data or {}).get("ai_review")
+        if ex_review is not None and new_data.get("ai_review") is None:
+            new_data["ai_review"] = ex_review
         parsed.data = new_data
     if data.is_confirmed is not None:
         parsed.is_confirmed = data.is_confirmed

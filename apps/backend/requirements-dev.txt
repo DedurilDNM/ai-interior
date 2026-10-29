@@ -1,0 +1,2 @@
+# только для разработки: офлайн-тесты (venv\Scripts\python -m pytest tests -q)
+pytest==8.3.4

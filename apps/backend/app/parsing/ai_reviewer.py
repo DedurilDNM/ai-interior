@@ -1,0 +1,563 @@
+"""
+ИИ-судья детекции (Этап 1, режим A: только вердикты).
+
+Почему так (три прошлые попытки провалились, см. ai_wall_corrector.py):
+* VLM хорош в СЕМАНТИКЕ («это стена или размерная линия?») и плох в ТОЧНОЙ
+  ГЕОМЕТРИИ. Поэтому модель не рисует и не двигает стены — она выносит вердикты
+  по уже найденным элементам: keep / remove / retype.
+* Set-of-Marks: каждый элемент рисуется НА СВОЁМ НАСТОЯЩЕМ МЕСТЕ с крупным ID
+  (W1/D1/O1) + сетка в нашей явно заданной системе 0–1000. Прошлый корректор
+  рисовал стены со сдвигом (думал, что координаты нормализованы) — модель
+  видела одно, а правила другое.
+* Каждый вердикт ПРОВЕРЯЕТСЯ по изображению (CV). Правка, которую картинка не
+  подтверждает, отклоняется. Прошлый корректор применял всё вслепую.
+* Пропуски (missing) модель называет примерно — в режиме A это только
+  ПРЕДЛОЖЕНИЯ в аудите, геометрию не трогаем. Доверие к ним — по калибровке:
+  модель называет центры двух известных элементов, мы меряем её ошибку.
+* Аудит `ai_review` в данных: что предложено, что применено, что отклонено и
+  почему + исходные удалённые элементы (можно откатить на Confirm). Это же —
+  размеченные данные для дообучения YOLO.
+* Кеш ответа модели по md5(картинка + детекция + модель + версия промпта):
+  один и тот же план перепарсивают десятки раз, платить каждый раз незачем.
+  CV-проверка при попадании в кеш пересчитывается (она дешёвая и детерминирована).
+
+Все координаты на входе/выходе — пиксели ОРИГИНАЛА (см. coords.py). Вызывается
+до детекции комнат, чтобы комнаты строились по исправленным стенам.
+"""
+
+import copy
+import hashlib
+import json
+import logging
+import math
+import os
+import time
+
+import cv2
+import numpy as np
+
+from app.parsing.vlm_client import VLMUnavailable
+
+logger = logging.getLogger(__name__)
+
+PROMPT_VERSION = 1
+GRID = 1000              # модель видит координаты 0..1000 по каждой оси
+RENDER_MAX_SIDE = 1600   # картинка для модели: крупно, но без лишних токенов
+
+# CV-пороги — те же, что у _refine_openings_from_image (одна физика картинки)
+DARK_VAL = 120           # пиксель темнее этого = чернила
+STRIP_DARK_FRAC = 0.45   # поперечная полоса «тёмная», если чернил ≥ 45%
+WALL_PRESENT_FRAC = 0.5  # стена ЕСТЬ на картинке, если тёмная ≥ 50% длины
+OPENING_LIGHT_FRAC = 0.5 # проём ЕСТЬ, если в его окрестности ≥ 50% «светлых» полос
+
+# Калибровка: ошибка модели в единицах сетки (4% кадра). Больше → её примерным
+# координатам (пропуски) не верим.
+CALIB_MAX_ERR = 40.0
+
+COLORS = {  # BGR
+    "wall": (200, 0, 200),
+    "door": (0, 170, 0),
+    "window": (220, 120, 0),
+}
+PREFIX = {"wall": "W", "door": "D", "window": "O"}
+
+
+# ───────────────────────── геометрия и CV ─────────────────────────
+
+def _wall_axis(wall):
+    (ax, ay), (bx, by) = wall["start"], wall["end"]
+    return float(ax), float(ay), float(bx), float(by)
+
+
+def _strip_dark(gray, x, y, nx, ny, half):
+    """Доля чернил в поперечной полосе (нормаль nx,ny, полуширина half) в точке x,y."""
+    H, W = gray.shape
+    ts = np.arange(-half, half + 1)
+    xs = np.clip(np.round(x + nx * ts).astype(int), 0, W - 1)
+    ys = np.clip(np.round(y + ny * ts).astype(int), 0, H - 1)
+    return float(np.mean(gray[ys, xs] < DARK_VAL))
+
+
+def segment_dark_fraction(gray, a, b, thickness, step=2.0):
+    """
+    Доля длины отрезка a→b, на которой поперёк него лежит «тёмная» полоса.
+    Сплошная стена ≈ 1.0, размерная линия/текст/пустота ≈ 0.
+    """
+    ax, ay = a
+    bx, by = b
+    length = math.hypot(bx - ax, by - ay)
+    if length < 1:
+        return 0.0
+    ux, uy = (bx - ax) / length, (by - ay) / length
+    nx, ny = -uy, ux
+    half = int(max(thickness / 2.0 + 2, 4))
+    n = max(int(length / step), 1)
+    dark = 0
+    for i in range(n + 1):
+        t = i / n
+        if _strip_dark(gray, ax + (bx - ax) * t, ay + (by - ay) * t, nx, ny, half) >= STRIP_DARK_FRAC:
+            dark += 1
+    return dark / (n + 1)
+
+
+def _nearest_wall(pos, walls):
+    best = None
+    for w in walls:
+        ax, ay, bx, by = _wall_axis(w)
+        dx, dy = bx - ax, by - ay
+        l2 = dx * dx + dy * dy
+        if l2 == 0:
+            continue
+        t = max(0.0, min(1.0, ((pos[0] - ax) * dx + (pos[1] - ay) * dy) / l2))
+        px, py = ax + t * dx, ay + t * dy
+        d = math.hypot(pos[0] - px, pos[1] - py)
+        if best is None or d < best[0]:
+            best = (d, w, px, py)
+    return best
+
+
+def opening_evidence(gray, op, walls):
+    """
+    Есть ли на картинке проём в месте детекции: (on_wall, light_frac).
+    on_wall — детекция лежит на какой-то стене; light_frac — доля «светлых»
+    поперечных полос вдоль стены в окрестности проёма (разрыв/остекление).
+    """
+    pos = op.get("position")
+    if not pos:
+        return False, 0.0
+    H, W = gray.shape
+    near = _nearest_wall(pos, walls)
+    if near is None:
+        return False, 0.0
+    dist, w, px, py = near
+    thick = max(float(w.get("thickness", 10)), 6.0)
+    # дальше ~3 толщин или 3% кадра от любой стены — проём ни в какой стене
+    if dist > max(3 * thick, 0.03 * min(H, W)):
+        return False, 0.0
+    ax, ay, bx, by = _wall_axis(w)
+    length = math.hypot(bx - ax, by - ay)
+    ux, uy = (bx - ax) / length, (by - ay) / length
+    nx, ny = -uy, ux
+    half = int(thick / 2 + 2)
+    span = max(min(float(op.get("width", 20)) * 0.25, 15.0), 3.0)
+    ts = np.arange(-span, span + 1, 1.0)
+    light = [_strip_dark(gray, px + ux * t, py + uy * t, nx, ny, half) < STRIP_DARK_FRAC for t in ts]
+    return True, float(np.mean(light))
+
+
+# ───────────────────────── Set-of-Marks ─────────────────────────
+
+class Frame:
+    """Перевод пикселей оригинала ↔ сетка 0..1000 (по каждой оси отдельно)."""
+
+    def __init__(self, width, height):
+        self.w, self.h = float(width), float(height)
+
+    def to_grid(self, x, y):
+        return [int(round(x / self.w * GRID)), int(round(y / self.h * GRID))]
+
+    def to_px(self, gx, gy):
+        return [gx / GRID * self.w, gy / GRID * self.h]
+
+
+def build_marks(walls, doors, windows):
+    """Стабильные ID для модели: W1.., D1.., O1.. → (тип, индекс в списке)."""
+    marks = {}
+    for typ, items in (("wall", walls), ("door", doors), ("window", windows)):
+        for i, _ in enumerate(items):
+            marks[f"{PREFIX[typ]}{i + 1}"] = (typ, i)
+    return marks
+
+
+def _put_label(img, text, x, y, color, scale, thick):
+    font = cv2.FONT_HERSHEY_SIMPLEX
+    (tw, th), base = cv2.getTextSize(text, font, scale, thick)
+    x0 = int(max(0, min(img.shape[1] - tw - 4, x - tw / 2)))
+    y0 = int(max(th + 4, min(img.shape[0] - 2, y + th / 2)))
+    cv2.rectangle(img, (x0 - 2, y0 - th - 3), (x0 + tw + 2, y0 + base), (255, 255, 255), -1)
+    cv2.rectangle(img, (x0 - 2, y0 - th - 3), (x0 + tw + 2, y0 + base), color, 1)
+    cv2.putText(img, text, (x0, y0), font, scale, color, thick, cv2.LINE_AA)
+
+
+def render_marks(img_bgr, walls, doors, windows):
+    """
+    Картинка для модели: оригинал (уменьшенный) + сетка 0..1000 + элементы на
+    СВОИХ местах с ID. Возвращает PNG-байты. Масштаб единый по осям, поэтому
+    сетка в долях кадра совпадает с Frame независимо от уменьшения.
+    """
+    H, W = img_bgr.shape[:2]
+    k = min(1.0, RENDER_MAX_SIDE / max(H, W))
+    img = cv2.resize(img_bgr, (int(round(W * k)), int(round(H * k))), interpolation=cv2.INTER_AREA) if k < 1 else img_bgr.copy()
+    h, w = img.shape[:2]
+    # чертёж приглушаем, чтобы метки читались поверх
+    img = cv2.addWeighted(img, 0.75, np.full_like(img, 255), 0.25, 0)
+
+    scale = max(0.45, min(h, w) / 1400.0)
+    lw = max(2, int(round(min(h, w) / 400)))
+    grid_c = (150, 150, 150)
+    for g in range(0, GRID + 1, 100):
+        x = int(round(g / GRID * (w - 1)))
+        y = int(round(g / GRID * (h - 1)))
+        cv2.line(img, (x, 0), (x, h - 1), grid_c, 1)
+        cv2.line(img, (0, y), (w - 1, y), grid_c, 1)
+        if 0 < g < GRID:
+            cv2.putText(img, str(g), (x + 2, int(14 * scale + 6)), cv2.FONT_HERSHEY_SIMPLEX, scale * 0.6, (90, 90, 90), 1, cv2.LINE_AA)
+            cv2.putText(img, str(g), (2, y - 3), cv2.FONT_HERSHEY_SIMPLEX, scale * 0.6, (90, 90, 90), 1, cv2.LINE_AA)
+
+    def p(pt):
+        return int(round(pt[0] * k)), int(round(pt[1] * k))
+
+    for i, wl in enumerate(walls):
+        a, b = p(wl["start"]), p(wl["end"])
+        cv2.line(img, a, b, COLORS["wall"], lw)
+    for typ, items in (("door", doors), ("window", windows)):
+        for op in items:
+            if op.get("position"):
+                r = max(int(float(op.get("width", 20)) * k / 2), 6)
+                cv2.circle(img, p(op["position"]), r, COLORS[typ], lw)
+    # подписи — последним слоем, чтобы линии их не перекрывали
+    for i, wl in enumerate(walls):
+        a, b = p(wl["start"]), p(wl["end"])
+        _put_label(img, f"W{i + 1}", (a[0] + b[0]) / 2, (a[1] + b[1]) / 2, COLORS["wall"], scale, 2)
+    for typ, items in (("door", doors), ("window", windows)):
+        for i, op in enumerate(items):
+            if op.get("position"):
+                x, y = p(op["position"])
+                _put_label(img, f"{PREFIX[typ]}{i + 1}", x, y, COLORS[typ], scale, 2)
+
+    ok, buf = cv2.imencode(".png", img)
+    if not ok:
+        raise RuntimeError("PNG encode failed")
+    return buf.tobytes()
+
+
+def _center(typ, item):
+    if typ == "wall":
+        (ax, ay), (bx, by) = item["start"], item["end"]
+        return [(ax + bx) / 2.0, (ay + by) / 2.0]
+    return list(item["position"])
+
+
+def pick_calibration(walls, doors, windows):
+    """Два известных элемента для замера ошибки модели: длинная стена + далёкий от неё."""
+    cands = []
+    for typ, items in (("wall", walls), ("door", doors), ("window", windows)):
+        for i, it in enumerate(items):
+            if typ != "wall" and not it.get("position"):
+                continue
+            cands.append((f"{PREFIX[typ]}{i + 1}", _center(typ, it), typ, it))
+    if len(cands) < 2:
+        return [c[0] for c in cands]
+    walls_c = [c for c in cands if c[2] == "wall"]
+    first = max(walls_c or cands, key=lambda c: math.hypot(
+        c[3]["end"][0] - c[3]["start"][0], c[3]["end"][1] - c[3]["start"][1]) if c[2] == "wall" else 0)
+    second = max((c for c in cands if c[0] != first[0]),
+                 key=lambda c: math.hypot(c[1][0] - first[1][0], c[1][1] - first[1][1]))
+    return [first[0], second[0]]
+
+
+def build_prompt(frame, walls, doors, windows, calib_ids):
+    lines = []
+    for i, wl in enumerate(walls):
+        a, b = frame.to_grid(*wl["start"]), frame.to_grid(*wl["end"])
+        lines.append(f"W{i + 1}: wall ({a[0]},{a[1]})-({b[0]},{b[1]})")
+    for typ, items in (("door", doors), ("window", windows)):
+        for i, op in enumerate(items):
+            if op.get("position"):
+                c = frame.to_grid(*op["position"])
+                lines.append(f"{PREFIX[typ]}{i + 1}: {typ} at ({c[0]},{c[1]})")
+    elements = "\n".join(lines)
+    calib = ", ".join(calib_ids)
+    return f"""You are verifying an automatic floor-plan detection.
+
+The image is an apartment floor plan with the detected elements drawn on top:
+- magenta lines labelled W# = detected walls
+- green circles labelled D# = detected doors (door openings in walls)
+- blue circles labelled O# = detected windows
+A grey coordinate grid is drawn: x goes from 0 (left edge) to 1000 (right edge),
+y goes from 0 (top edge) to 1000 (bottom edge), grid lines every 100.
+
+Detected elements (grid coordinates):
+{elements}
+
+Tasks:
+1. Find detections that are WRONG. For each wrong one give a verdict:
+   - "remove": not a real element (dimension line, text, furniture, hatching,
+     arrow, frame or anything outside the apartment, duplicate of another one);
+   - "retype": a real opening of another type (door that is a window or vice versa),
+     set "new_type" to "door" or "window".
+   Do NOT list correct elements. When unsure, do not list the element.
+2. List clearly MISSING walls, doors, windows that are drawn on the plan but not detected.
+3. Calibration: report the centre of {calib} exactly where you see their labels/lines.
+
+Answer with ONLY a JSON object, no other text:
+{{"calibration": [{{"id": "W1", "center": [x, y]}}],
+ "verdicts": [{{"id": "W5", "verdict": "remove", "reason": "dimension line"}},
+              {{"id": "D2", "verdict": "retype", "new_type": "window", "reason": "..."}}],
+ "missing": [{{"type": "wall", "from": [x, y], "to": [x, y], "reason": "..."}},
+             {{"type": "door", "at": [x, y], "reason": "..."}}]}}
+Use [] for empty lists. Coordinates are grid units 0..1000."""
+
+
+# ───────────────────────── разбор и проверка ответа ─────────────────────────
+
+def _items(reply, key):
+    """Список из ответа модели: всё, что не список словарей, отбрасываем."""
+    v = reply.get(key)
+    return [x for x in v if isinstance(x, dict)] if isinstance(v, list) else []
+
+
+def _pt(v):
+    """[x, y] из ответа модели или None (модель может прислать что угодно)."""
+    if isinstance(v, (list, tuple)) and len(v) == 2:
+        try:
+            x, y = float(v[0]), float(v[1])
+        except (TypeError, ValueError):
+            return None
+        if -50 <= x <= GRID + 50 and -50 <= y <= GRID + 50:
+            return [x, y]
+    return None
+
+
+def measure_calibration(reply, frame, marks, walls, doors, windows, calib_ids):
+    lists = {"wall": walls, "door": doors, "window": windows}
+    errs = []
+    for c in _items(reply, "calibration"):
+        if not isinstance(c.get("id"), str) or c["id"] not in calib_ids or c["id"] not in marks:
+            continue
+        got = _pt(c.get("center"))
+        if got is None:
+            continue
+        typ, idx = marks[c["id"]]
+        true = frame.to_grid(*_center(typ, lists[typ][idx]))
+        errs.append(math.hypot(got[0] - true[0], got[1] - true[1]))
+    err = max(errs) if errs else None
+    return {"ids": calib_ids, "answered": len(errs), "max_err_grid": None if err is None else round(err, 1),
+            "trusted": err is not None and len(errs) == len(calib_ids) and err <= CALIB_MAX_ERR}
+
+
+def verify_verdicts(reply, gray, marks, walls, doors, windows):
+    """Вердикты модели → решения по каждому с CV-доказательством. Ничего не меняет."""
+    lists = {"wall": walls, "door": doors, "window": windows}
+    decisions, seen = [], set()
+    for v in _items(reply, "verdicts"):
+        mid, verdict = v.get("id"), v.get("verdict")
+        if not isinstance(mid, str) or mid not in marks or mid in seen or verdict not in ("remove", "retype"):
+            continue
+        seen.add(mid)
+        typ, idx = marks[mid]
+        item = lists[typ][idx]
+        new_type = v.get("new_type")
+        if verdict == "retype" and new_type == "wall" and typ != "wall":
+            verdict = "remove"  # «это не проём, а стена» = убрать ложный проём
+        d = {"id": mid, "element_id": item.get("id"), "type": typ, "verdict": verdict,
+             "reason": str(v.get("reason") or "")[:200]}
+        if verdict == "retype":
+            d["new_type"] = new_type
+
+        if typ == "wall":
+            frac = segment_dark_fraction(gray, item["start"], item["end"], float(item.get("thickness", 10)))
+            d["cv"] = {"dark_frac": round(frac, 2)}
+            if verdict == "retype":
+                d["status"], d["why"] = "suggested", "смена типа стены — только предложение (режим A)"
+            elif frac >= WALL_PRESENT_FRAC:
+                d["status"], d["why"] = "rejected_cv", "на изображении вдоль стены сплошная тёмная полоса"
+            else:
+                d["status"], d["why"] = "applied", "изображение не подтверждает стену"
+        else:
+            on_wall, light = opening_evidence(gray, item, walls)
+            d["cv"] = {"on_wall": on_wall, "light_frac": round(light, 2)}
+            present = on_wall and light >= OPENING_LIGHT_FRAC
+            if verdict == "remove":
+                if present:
+                    d["status"], d["why"] = "rejected_cv", "на изображении в стене есть разрыв/остекление"
+                else:
+                    d["status"], d["why"] = "applied", ("не лежит ни на одной стене" if not on_wall
+                                                        else "на изображении здесь сплошная стена")
+            elif new_type in ("door", "window") and new_type != typ:
+                # тип проёма по картинке не различить надёжно — верим семантике модели,
+                # но только если проём на изображении вообще есть
+                if present:
+                    d["status"], d["why"] = "applied", "проём подтверждён изображением, тип — по модели"
+                else:
+                    d["status"], d["why"] = "rejected_cv", "проёма на изображении нет"
+            else:
+                d["status"], d["why"] = "rejected_invalid", f"неверный new_type: {new_type!r}"
+        decisions.append(d)
+    return decisions
+
+
+def collect_suggestions(reply, gray, frame, calibration):
+    """Пропуски от модели → предложения (режим A не применяет). Для стен — CV-опора."""
+    out = []
+    for m in _items(reply, "missing"):
+        if m.get("type") not in ("wall", "door", "window"):
+            continue
+        s = {"type": m["type"], "reason": str(m.get("reason") or "")[:200]}
+        if m["type"] == "wall":
+            a, b = _pt(m.get("from")), _pt(m.get("to"))
+            if a is None or b is None:
+                continue
+            pa, pb = frame.to_px(*a), frame.to_px(*b)
+            s.update({"start": [round(c, 1) for c in pa], "end": [round(c, 1) for c in pb],
+                      "cv": {"dark_frac": round(segment_dark_fraction(gray, pa, pb, 10.0), 2)}})
+        else:
+            at = _pt(m.get("at"))
+            if at is None:
+                continue
+            s["position"] = [round(c, 1) for c in frame.to_px(*at)]
+        s["status"] = "suggested" if calibration["trusted"] else "untrusted_calibration"
+        out.append(s)
+    return out
+
+
+def apply_decisions(decisions, marks, walls, doors, windows):
+    """Применить вердикты со status=applied. Возвращает новые списки (входные не трогаем)."""
+    lists = {"wall": walls, "door": doors, "window": windows}
+    drop = {"wall": set(), "door": set(), "window": set()}
+    moved = {"door": [], "window": []}
+    for d in decisions:
+        if d["status"] != "applied":
+            continue
+        typ, idx = marks[d["id"]]
+        d["original"] = copy.deepcopy(lists[typ][idx])
+        drop[typ].add(idx)
+        if d["verdict"] == "retype":
+            moved[d["new_type"]].append(copy.deepcopy(lists[typ][idx]))
+    new = {t: [it for i, it in enumerate(lists[t]) if i not in drop[t]] for t in lists}
+    for t, items in moved.items():
+        for it in items:
+            it["id"] = f"{'door' if t == 'door' else 'win'}_ai_{len(new[t]) + 1}"
+            it["ai_retyped"] = True
+            new[t].append(it)
+    return new["wall"], new["door"], new["window"]
+
+
+# ───────────────────────── точка входа ─────────────────────────
+
+class AIReviewer:
+    def __init__(self, client, cache_dir=None):
+        self.client = client
+        self.cache_dir = cache_dir
+
+    def _cache_key(self, image_png, walls, doors, windows):
+        h = hashlib.md5()
+        h.update(image_png)
+        h.update(json.dumps([walls, doors, windows], sort_keys=True, default=str).encode())
+        h.update(f"{self.client.model}|v{PROMPT_VERSION}".encode())
+        return h.hexdigest()
+
+    def _cache_get(self, key):
+        if not self.cache_dir:
+            return None
+        path = os.path.join(self.cache_dir, key + ".json")
+        try:
+            with open(path, encoding="utf-8") as f:
+                return json.load(f)
+        except (OSError, ValueError):
+            return None
+
+    def _cache_put(self, key, entry):
+        if not self.cache_dir:
+            return
+        try:
+            os.makedirs(self.cache_dir, exist_ok=True)
+            tmp = os.path.join(self.cache_dir, key + ".tmp")
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(entry, f, ensure_ascii=False)
+            os.replace(tmp, os.path.join(self.cache_dir, key + ".json"))
+        except OSError as e:
+            logger.warning(f"ai_review cache write failed: {e}")
+
+    def review(self, img_bgr, walls, doors, windows):
+        """
+        → (walls, doors, windows, audit). При любой недоступности ИИ возвращает
+        вход без изменений и audit со status="skipped"/"error".
+        """
+        audit = {"model": self.client.model, "prompt_version": PROMPT_VERSION,
+                 "space": "original_px", "status": "skipped"}
+        if img_bgr is None or not (walls or doors or windows):
+            audit["reason"] = "нет изображения или детекций"
+            return walls, doors, windows, audit
+        if not self.client.is_configured():
+            audit["reason"] = "AI не настроен"
+            return walls, doors, windows, audit
+
+        t0 = time.time()
+        H, W = img_bgr.shape[:2]
+        gray = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2GRAY)
+        frame = Frame(W, H)
+        marks = build_marks(walls, doors, windows)
+        calib_ids = pick_calibration(walls, doors, windows)
+        image_png = render_marks(img_bgr, walls, doors, windows)
+        key = self._cache_key(image_png, walls, doors, windows)
+
+        cached = self._cache_get(key)
+        if cached is not None:
+            reply, meta = cached["reply"], cached.get("meta") or {}
+            audit["cached"] = True
+        else:
+            prompt = build_prompt(frame, walls, doors, windows, calib_ids)
+            try:
+                reply, meta = self.client.ask_json(prompt, image_png)
+            except VLMUnavailable as e:
+                audit["reason"] = str(e)
+                logger.warning(f"AI review skipped: {e}")
+                return walls, doors, windows, audit
+            self._cache_put(key, {"reply": reply, "meta": meta})
+            audit["cached"] = False
+
+        try:
+            calibration = measure_calibration(reply, frame, marks, walls, doors, windows, calib_ids)
+            decisions = verify_verdicts(reply, gray, marks, walls, doors, windows)
+            suggestions = collect_suggestions(reply, gray, frame, calibration)
+            new_walls, new_doors, new_windows = apply_decisions(decisions, marks, walls, doors, windows)
+        except Exception as e:  # кривой ответ модели не должен ронять парсинг
+            logger.exception("AI review: failed to process reply")
+            audit.update(status="error", reason=f"разбор ответа: {type(e).__name__}: {e}")
+            return walls, doors, windows, audit
+
+        audit.update(status="ok", cache_key=key, meta=meta, calibration=calibration,
+                     decisions=decisions, suggestions=suggestions,
+                     image_size=[W, H], elapsed_s=round(time.time() - t0, 1),
+                     summary={s: sum(1 for d in decisions if d["status"] == s)
+                              for s in ("applied", "rejected_cv", "rejected_invalid", "suggested")})
+        logger.info(f"AI review: {audit['summary']}, missing={len(suggestions)}, "
+                    f"calib={calibration['max_err_grid']} trusted={calibration['trusted']}")
+        return new_walls, new_doors, new_windows, audit
+
+
+_reviewer = None
+
+
+def get_ai_reviewer():
+    """Судья из настроек, один на процесс (кеш — в storage/ai_review_cache)."""
+    global _reviewer
+    if _reviewer is None:
+        from app.core.config import settings
+        from app.parsing.vlm_client import get_client
+        _reviewer = AIReviewer(get_client(), os.path.join(settings.STORAGE_PATH, "ai_review_cache"))
+    return _reviewer
+
+
+def transform_audit(audit, tx, sc):
+    """Геометрию аудита — в то же пространство, что итоговые данные (после _normalize)."""
+    if audit.get("status") != "ok":
+        return audit
+
+    def fix(item):
+        if not isinstance(item, dict):
+            return
+        for k in ("start", "end", "position"):
+            if item.get(k):
+                item[k] = list(tx(*item[k]))
+        # как в _normalize: ширина проёма масштабируется, толщина стены — нет
+        if item.get("width") is not None and "position" in item:
+            item["width"] = max(int(item["width"] * sc), 10)
+
+    for d in audit.get("decisions") or []:
+        fix(d.get("original"))
+    for s in audit.get("suggestions") or []:
+        fix(s)
+    audit["space"] = "normalized_px"
+    return audit

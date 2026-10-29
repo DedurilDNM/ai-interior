@@ -9,7 +9,8 @@ import cv2
 import numpy as np
 from shapely.geometry import Polygon, MultiPolygon, LineString, box
 from shapely.ops import unary_union, linemerge
-from app.parsing.ai_wall_corrector import ai_wall_corrector
+from app.core.config import settings
+from app.parsing.ai_reviewer import get_ai_reviewer, transform_audit
 from app.parsing.coords import scale_opening, scale_wall
 from app.parsing.preprocessor import Preprocessor
 from app.parsing.yolo_seg_detector import yolo_seg_detector
@@ -131,17 +132,26 @@ class ParsingPipeline:
         for i, w in enumerate(walls):
             w["id"] = f"wall_{i + 1}"
 
-        # Step 2.5: AI Wall Correction
-        #if ai_wall_corrector.is_available() and len(walls) > 0:
-            #if progress_callback:
-                #progress_callback("ai_correcting", 55)
-            #logger.info("AI Wall Corrector: running...")
-            #corrected = ai_wall_corrector.correct(file_path, walls, doors, windows)
-            #walls = corrected["walls"]
-            #doors = corrected["doors"]
-            #windows = corrected["windows"]
-            #method += "+ai_vision"
-       
+        # Оригинал плана — для ИИ-судьи и замеров по изображению (проёмы + пол).
+        # YOLO-координаты в системе оригинала, поэтому всё меряем на нём.
+        orig_bgr = cv2.imread(file_path)
+        orig_gray = cv2.cvtColor(orig_bgr, cv2.COLOR_BGR2GRAY) if orig_bgr is not None else None
+
+        # Step 2.5: ИИ-судья (вердикты по детекциям, проверенные по изображению).
+        # До комнат — чтобы комнаты строились по исправленным стенам. Любой отказ
+        # ИИ не ломает парсинг: результат YOLO остаётся как есть.
+        ai_review = None
+        if settings.AI_REVIEW_ENABLED:
+            if progress_callback:
+                progress_callback("ai_review", 50)
+            try:
+                walls, doors, windows, ai_review = get_ai_reviewer().review(orig_bgr, walls, doors, windows)
+            except Exception as e:
+                logger.exception("AI review crashed")
+                ai_review = {"status": "error", "reason": f"{type(e).__name__}: {e}"}
+            if ai_review.get("status") == "ok" and ai_review["summary"]["applied"]:
+                method += "+ai_review"
+
         # Step 3: Detect rooms
         if progress_callback:
             progress_callback("detecting_rooms", 60)
@@ -174,11 +184,6 @@ class ParsingPipeline:
 
         
 
-        # Оригинал плана для замеров по изображению (проёмы + пол). YOLO-координаты
-        # в системе оригинала, поэтому меряем на нём.
-        orig_bgr = cv2.imread(file_path)
-        orig_gray = cv2.cvtColor(orig_bgr, cv2.COLOR_BGR2GRAY) if orig_bgr is not None else None
-
         # Уточняем проёмы по РЕАЛЬНОМУ разрыву стены в изображении (ДО нормализации,
         # в координатах оригинала): убирает лишний вырез и смещение от шумной
         # YOLO-ширины; проём точно совпадает с чертежом и не лезет на соседнюю стену.
@@ -190,9 +195,11 @@ class ParsingPipeline:
         # Step 7: Normalize
         if progress_callback:
             progress_callback("normalizing", 95)
-        walls, rooms, doors, windows, labels, sc = self._normalize(
+        walls, rooms, doors, windows, labels, sc, tx = self._normalize(
             walls, rooms, doors, windows, labels, preprocessed["processed_size"]
         )
+        if ai_review:
+            ai_review = transform_audit(ai_review, tx, sc)
 
         # Площадь пола по ИЗОБРАЖЕНИЮ (для калибровки масштаба из площади на
         # Confirm). floor_px_orig в пикселях оригинала → в нормализованное × sc².
@@ -233,6 +240,8 @@ class ParsingPipeline:
             "scale": scale,
             "method": method,
         }
+        if ai_review is not None:
+            result["ai_review"] = ai_review
 
         logger.info(
             f"=== RESULT ({method}): "
@@ -952,7 +961,7 @@ class ParsingPipeline:
             all_y.append(w["position"][1])
 
         if not all_x:
-            return walls, rooms, doors, windows, labels, 1.0
+            return walls, rooms, doors, windows, labels, 1.0, lambda x, y: (x, y)
 
         mnx, mxx = min(all_x), max(all_x)
         mny, mxy = min(all_y), max(all_y)
@@ -978,7 +987,7 @@ class ParsingPipeline:
             if l["position"] != [0, 0]:
                 l["position"] = list(tx(*l["position"]))
 
-        return walls, rooms, doors, windows, labels, sc
+        return walls, rooms, doors, windows, labels, sc, tx
 
 
 parsing_pipeline = ParsingPipeline()

@@ -11,6 +11,8 @@ class ParsedPlanData(BaseModel):
     windows: List[Any] = []
     labels: List[Any] = []
     scale: Optional[Any] = None
+    # след ИИ-судьи (app/parsing/ai_reviewer.py): предложено/применено/отклонено
+    ai_review: Optional[Any] = None
 
 
 class ParsedPlanResponse(BaseModel):
