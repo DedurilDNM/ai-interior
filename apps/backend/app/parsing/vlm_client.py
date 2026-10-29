@@ -25,8 +25,9 @@ import requests
 
 logger = logging.getLogger(__name__)
 
-# Коды «денег нет / квоты нет» — ретраи не помогут. 1113 — z.ai, 402 — dahl и др.
-QUOTA_ERROR_CODES = {"1113", "insufficient_quota"}
+# Коды «денег нет / квоты нет / не на этом тарифе» — ретраи не помогут.
+# 1113 — z.ai, 402 — dahl и др., model_tariff_unavailable — NeuroAPI (503!).
+QUOTA_ERROR_CODES = {"1113", "insufficient_quota", "model_tariff_unavailable"}
 
 
 class VLMUnavailable(Exception):

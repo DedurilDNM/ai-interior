@@ -359,7 +359,8 @@ def test_client_default_backoff_without_hint():
 
 
 @pytest.mark.parametrize("resp", [FakeResp(429, {"error": {"code": "1113"}}), FakeResp(402, {"error": {}}),
-                                  FakeResp(401, {"error": {}})])
+                                  FakeResp(401, {"error": {}}),
+                                  FakeResp(503, {"error": {"code": "model_tariff_unavailable"}})])
 def test_client_no_retry_on_quota_or_auth(resp):
     sleeps = []
     c = client([resp, OK], sleeps)
