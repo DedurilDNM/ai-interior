@@ -109,6 +109,10 @@ def update_parsed_plan(project_id: str, data: ParsedPlanUpdate, db: Session = De
         try:
             walls = new_data.get("walls", [])
             if walls:
+                # у стен, нарисованных в редакторе или возвращённых из правок ИИ,
+                # нет polygon — достраиваем той же формулой, что при парсинге
+                walls = parsing_pipeline._build_wall_polygons(walls)
+                new_data["walls"] = walls
                 ppm = (new_data.get("scale") or {}).get("pixels_per_meter")
                 rw, openings = parsing_pipeline._build_render_walls(
                     walls, new_data.get("doors", []), new_data.get("windows", []), ppm
@@ -117,8 +121,9 @@ def update_parsed_plan(project_id: str, data: ParsedPlanUpdate, db: Session = De
                 new_data["openings"] = openings
         except Exception as e:
             logger.warning(f"render_walls regen on update failed: {e}")
-        # Аудит ИИ-судьи фронт тоже не присылает — переносим серверный, иначе
-        # Confirm стирал бы след правок ИИ (он же — разметка для дообучения).
+        # Аудит ИИ-судьи фронт присылает с решениями пользователя (user_action у
+        # правок и предложений — это разметка для дообучения YOLO). Если клиент
+        # его не прислал — переносим серверный, иначе сохранение стирало бы след.
         ex_review = (parsed.data or {}).get("ai_review")
         if ex_review is not None and new_data.get("ai_review") is None:
             new_data["ai_review"] = ex_review

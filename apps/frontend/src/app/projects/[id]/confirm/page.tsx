@@ -3,6 +3,7 @@
 import { useEffect, useState, useRef, useCallback } from "react";
 import { useParams, useRouter } from "next/navigation";
 import { getParsedPlan, saveParsedPlan, getUploads, getUploadFileUrl } from "@/lib/api";
+import AiReviewPanel, { AiGhost, AiReview } from "@/components/AiReviewPanel";
 
 const ROOM_TYPES = [
   { value: "living_room", label: "Living Room", color: "#DBEAFE" },
@@ -61,6 +62,9 @@ export default function ConfirmPlanPage() {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [areaM2, setAreaM2] = useState<string>("");
+  // След ИИ-судьи + решения пользователя по нему (уходит на сервер при сохранении)
+  const [aiReview, setAiReview] = useState<AiReview | null>(null);
+  const [aiGhost, setAiGhost] = useState<AiGhost | null>(null);
 
   // Edit state
   const [mode, setMode] = useState<EditMode>("select");
@@ -85,6 +89,7 @@ export default function ConfirmPlanPage() {
           setWalls(parsed.data.walls || []);
           setDoors(parsed.data.doors || []);
           setWindows(parsed.data.windows || []);
+          setAiReview(parsed.data.ai_review || null);
         }
         if (uploadsData.items.length > 0) setLatestUpload(uploadsData.items[0]);
       } catch (err) {
@@ -304,6 +309,7 @@ export default function ConfirmPlanPage() {
           };
         }),
         scale: parsedPlan?.data?.scale || { pixels_per_meter: 100, unit: "m", estimated: true },
+        ...(aiReview ? { ai_review: aiReview } : {}),
       };
       const area = areaM2 ? parseFloat(areaM2) : null;
       await saveParsedPlan(projectId, data, confirm, area);
@@ -702,6 +708,28 @@ export default function ConfirmPlanPage() {
                   fill="#2563EB" stroke="white" strokeWidth="2" />
               </>
             )}
+
+            {/* Подсветка пункта из «Правок ИИ»: красное — что ИИ убрал, зелёное — что предлагает */}
+            {aiGhost && (() => {
+              const color = aiGhost.tone === "removed" ? "#DC2626" : "#059669";
+              return aiGhost.kind === "line" ? (
+                <line
+                  x1={aiGhost.start[0]} y1={aiGhost.start[1]}
+                  x2={aiGhost.end[0]} y2={aiGhost.end[1]}
+                  stroke={color} strokeWidth="8" strokeOpacity="0.7"
+                  strokeDasharray="10,6" strokeLinecap="round"
+                  style={{ pointerEvents: "none" }}
+                />
+              ) : (
+                <circle
+                  cx={aiGhost.position[0]} cy={aiGhost.position[1]}
+                  r={Math.max(aiGhost.width / 2, 10)}
+                  fill={color} fillOpacity="0.15"
+                  stroke={color} strokeWidth="3" strokeDasharray="6,4"
+                  style={{ pointerEvents: "none" }}
+                />
+              );
+            })()}
           </svg>
 
           {/* Legend */}
@@ -723,6 +751,20 @@ export default function ConfirmPlanPage() {
 
         {/* Side Panel */}
         <div className="border rounded-lg p-4 bg-white overflow-y-auto" style={{ maxHeight: "700px" }}>
+          {aiReview && (
+            <AiReviewPanel
+              review={aiReview}
+              onReviewChange={setAiReview}
+              walls={walls}
+              doors={doors}
+              windows={windows}
+              setWalls={setWalls}
+              setDoors={setDoors}
+              setWindows={setWindows}
+              onHover={setAiGhost}
+            />
+          )}
+
           {/* Площадь квартиры — задаёт точный масштаб */}
           <div className="mb-4 p-3 bg-amber-50 border border-amber-200 rounded-lg">
             <label className="block text-sm font-semibold text-amber-900 mb-1">

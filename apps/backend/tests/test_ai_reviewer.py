@@ -150,6 +150,7 @@ def test_verdicts_verified_by_image():
     assert [w["id"] for w in nw] == ["wall_1", "wall_2", "wall_3", "wall_4"]
     assert [x["id"] for x in nd] == ["door_1", "door_ai_2"]
     assert nd[1]["ai_retyped"] and nwin == []
+    assert d["O1"]["new_id"] == "door_ai_2"  # по нему Confirm откатывает смену типа
     assert d["W5"]["original"]["id"] == "wall_5"  # удалённое сохранено для отката
     assert audit["summary"] == {"applied": 4, "rejected_cv": 2, "rejected_invalid": 0, "suggested": 0}
     # вход не мутирован

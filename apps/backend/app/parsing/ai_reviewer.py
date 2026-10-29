@@ -624,12 +624,13 @@ def apply_decisions(decisions, marks, walls, doors, windows):
         d["original"] = copy.deepcopy(lists[typ][idx])
         drop[typ].add(idx)
         if d["verdict"] == "retype":
-            moved[d["new_type"]].append(copy.deepcopy(lists[typ][idx]))
+            moved[d["new_type"]].append((d, copy.deepcopy(lists[typ][idx])))
     new = {t: [it for i, it in enumerate(lists[t]) if i not in drop[t]] for t in lists}
     for t, items in moved.items():
-        for it in items:
+        for d, it in items:
             it["id"] = f"{'door' if t == 'door' else 'win'}_ai_{len(new[t]) + 1}"
             it["ai_retyped"] = True
+            d["new_id"] = it["id"]  # чтобы на Confirm смену типа можно было откатить
             new[t].append(it)
     return new["wall"], new["door"], new["window"]
 
