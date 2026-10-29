@@ -10,6 +10,7 @@ import numpy as np
 from shapely.geometry import Polygon, MultiPolygon, LineString, box
 from shapely.ops import unary_union, linemerge
 from app.parsing.ai_wall_corrector import ai_wall_corrector
+from app.parsing.coords import scale_opening, scale_wall
 from app.parsing.preprocessor import Preprocessor
 from app.parsing.yolo_seg_detector import yolo_seg_detector
 from app.parsing.wall_detector import WallDetector
@@ -72,6 +73,9 @@ class ParsingPipeline:
         if progress_callback:
             progress_callback("preprocessing", 10)
         preprocessed = self.preprocessor.process(file_path)
+        # OpenCV-детекторы работают на препроцессированной копии (ширина 1500),
+        # YOLO — на оригинале. Всё приводим к пикселям оригинала (см. coords.py).
+        to_orig = 1.0 / float(preprocessed.get("scale_factor") or 1.0)
 
         # Step 2: YOLO-SEG or OpenCV
         if yolo_seg_detector.is_available():
@@ -91,7 +95,7 @@ class ParsingPipeline:
                 logger.info("YOLO-SEG found < 3 walls, adding OpenCV walls...")
                 if progress_callback:
                     progress_callback("opencv_supplement", 45)
-                cv_walls = self.wall_detector.detect(preprocessed)
+                cv_walls = [scale_wall(w, to_orig) for w in self.wall_detector.detect(preprocessed)]
                 for cv_w in cv_walls:
                     if not self._wall_overlaps(cv_w, walls):
                         walls.append(cv_w)
@@ -101,8 +105,12 @@ class ParsingPipeline:
             logger.info(f"=== OpenCV Pipeline: {file_path} ===")
             if progress_callback:
                 progress_callback("detecting_walls", 30)
-            walls = self.wall_detector.detect(preprocessed)
-            doors = self._detect_doors_from_gaps(walls)
+            # двери ищем по разрывам в том же пространстве, где найдены стены
+            # (пороги _detect_doors_from_gaps подобраны под него), потом приводим
+            walls_proc = self.wall_detector.detect(preprocessed)
+            doors_proc = self._detect_doors_from_gaps(walls_proc)
+            walls = [scale_wall(w, to_orig) for w in walls_proc]
+            doors = [scale_opening(d, to_orig) for d in doors_proc]
             windows = []
             method = "opencv"
 

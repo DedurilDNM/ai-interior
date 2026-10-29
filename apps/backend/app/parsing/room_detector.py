@@ -3,6 +3,8 @@ import numpy as np
 import logging
 from typing import List
 
+from app.parsing.coords import scale_room, scale_wall
+
 logger = logging.getLogger(__name__)
 
 ROOM_LABELS = {
@@ -20,6 +22,22 @@ class RoomDetector:
         self.max_room_area_ratio = 0.5
 
     def detect(self, preprocessed: dict, walls: List[dict]) -> List[dict]:
+        """
+        Стены на входе и комнаты на выходе — в пикселях ОРИГИНАЛА (см. coords.py).
+
+        Внутри работаем на препроцессированной картинке: там лежит image_binary
+        и под её размер (ширина 1500) подобраны пиксельные пороги ниже. Раньше
+        стены рисовались в координатах оригинала прямо на холст 1500 px, поверх
+        бинарной маски в координатах 1500 — два набора стен со сдвигом ×1.14
+        склеивались, и комнаты выходили смещёнными относительно стен.
+        """
+        s = float(preprocessed.get("scale_factor") or 1.0)
+        walls_proc = [scale_wall(w, s) for w in walls]
+        rooms = self._detect_proc(preprocessed, walls_proc)
+        return [scale_room(r, 1.0 / s) for r in rooms]
+
+    def _detect_proc(self, preprocessed: dict, walls: List[dict]) -> List[dict]:
+        """Поиск комнат в пространстве препроцессированной картинки."""
         logger.info("Detecting rooms...")
 
         proc_w, proc_h = preprocessed["processed_size"]
@@ -164,8 +182,10 @@ class RoomDetector:
         # Extend wall lines to image edges where they're close
         # This helps close the outline
         for wall in walls:
-            sx, sy = wall["start"]
-            ex, ey = wall["end"]
+            # int(): после приведения к единой системе координаты дробные,
+            # а cv2.line принимает только целые
+            sx, sy = (int(round(v)) for v in wall["start"])
+            ex, ey = (int(round(v)) for v in wall["end"])
             is_h = abs(ey - sy) < abs(ex - sx)
 
             if is_h:
