@@ -46,6 +46,9 @@ class YOLOSegDetector:
         raw_walls = []
         raw_doors = []
         raw_windows = []
+        # Сырые детекции для геометрии по изображению (image_walls/plan_geometry):
+        # полигоны масок стен как приор «где стены» и боксы проёмов как тип.
+        wall_polys, door_boxes, window_boxes = [], [], []
 
         # ── Multi-scale inference ─────────────────────────
         for imgsz in scales:
@@ -72,8 +75,11 @@ class YOLOSegDetector:
                     bw = x2 - x1
                     bh = y2 - y1
 
+                    raw_box = {"box": [float(x1), float(y1), float(x2), float(y2)], "conf": conf}
                     if "wall" in name:
                         wall = None
+                        poly = result.masks.xy[i] if has_masks and i < len(result.masks.xy) else None
+                        wall_polys.append(dict(raw_box, poly=poly))
                         if has_masks and i < len(result.masks.xy):
                             wall = self._mask_to_wall(result.masks.xy[i], conf)
                         if wall is None:
@@ -82,6 +88,7 @@ class YOLOSegDetector:
                             raw_walls.append(wall)
 
                     elif "door" in name:
+                        door_boxes.append(raw_box)
                         raw_doors.append({
                             "position": [int((x1 + x2) / 2), int((y1 + y2) / 2)],
                             "width": int(max(bw, bh)),
@@ -90,6 +97,7 @@ class YOLOSegDetector:
                         })
 
                     elif "window" in name:
+                        window_boxes.append(raw_box)
                         raw_windows.append({
                             "position": [int((x1 + x2) / 2), int((y1 + y2) / 2)],
                             "width": int(max(bw, bh)),
@@ -148,7 +156,8 @@ class YOLOSegDetector:
             f"YOLO-SEG result: {len(walls)} walls, {len(doors)} doors, {len(windows)} windows"
         )
 
-        return {"walls": walls, "doors": doors, "windows": windows}
+        return {"walls": walls, "doors": doors, "windows": windows,
+                "raw": {"walls": wall_polys, "doors": door_boxes, "windows": window_boxes}}
 
 
 

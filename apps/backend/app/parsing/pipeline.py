@@ -12,10 +12,11 @@ from shapely.ops import unary_union, linemerge
 from app.core.config import settings
 from app.parsing.ai_reviewer import get_ai_reviewer, transform_audit
 from app.parsing.coords import scale_opening, scale_wall
+from app.parsing import plan_geometry, plan_render
 from app.parsing.preprocessor import Preprocessor
 from app.parsing.yolo_seg_detector import yolo_seg_detector
 from app.parsing.wall_detector import WallDetector
-from app.parsing.room_detector import RoomDetector
+from app.parsing.room_detector import ROOM_LABELS, RoomDetector
 from app.parsing.scale_estimator import ScaleEstimator
 
 
@@ -45,6 +46,7 @@ DOOR_WIDTH_LARGE = 1.50
 # здесь НЕ запекаем). Двери и окна — единая модель {sill_h, head_h}:
 #   дверь: проём открыт снизу до head_h, выше — перемычка;
 #   окно:  подоконник 0..sill_h, стекло sill_h..head_h, перемычка выше.
+DOOR_CLEAR_WIDTH_M = 0.85  # типичный дверной проём в свету — масштаб по дверям
 DOOR_HEAD_M = 2.10        # высота дверного проёма (низ перемычки)
 WINDOW_SILL_M = 0.80      # высота подоконника
 WINDOW_HEAD_M = 2.10      # верх окна (низ перемычки окна)
@@ -79,6 +81,7 @@ class ParsingPipeline:
         to_orig = 1.0 / float(preprocessed.get("scale_factor") or 1.0)
 
         # Step 2: YOLO-SEG or OpenCV
+        yolo_result = None
         if yolo_seg_detector.is_available():
             logger.info(f"=== YOLO-SEG Pipeline: {file_path} ===")
             if progress_callback:
@@ -128,14 +131,37 @@ class ParsingPipeline:
             windows = []
             method = "opencv"
 
-        # Re-number walls
-        for i, w in enumerate(walls):
-            w["id"] = f"wall_{i + 1}"
-
-        # Оригинал плана — для ИИ-судьи и замеров по изображению (проёмы + пол).
+        # Оригинал плана — для геометрии по изображению, ИИ-судьи и замеров.
         # YOLO-координаты в системе оригинала, поэтому всё меряем на нём.
         orig_bgr = cv2.imread(file_path)
         orig_gray = cv2.cvtColor(orig_bgr, cv2.COLOR_BGR2GRAY) if orig_bgr is not None else None
+
+        # Step 2.2: геометрия по ИЗОБРАЖЕНИЮ. YOLO говорит, где стены и какого типа
+        # проём, а положение, концы и толщину снимаем с самого чертежа (см.
+        # image_walls / plan_geometry). Если чертёж не поддался — остаёмся на
+        # стенах YOLO: результат будет грубее, но парсинг не падает.
+        geometry = {"source": "yolo"}
+        if yolo_result is not None and orig_bgr is not None:
+            if progress_callback:
+                progress_callback("image_geometry", 45)
+            try:
+                geo, ginfo = plan_geometry.assemble(orig_bgr, yolo_result["raw"], walls)
+            except Exception as e:
+                logger.exception("image geometry crashed")
+                geo, ginfo = None, {"reason": f"{type(e).__name__}: {e}"}
+            if geo:
+                walls, doors, windows = geo["walls"], geo["doors"], geo["windows"]
+                geometry = {"source": "image", "style": "filled" if ginfo.get("filled") else "outline",
+                            "coverage": ginfo.get("coverage")}
+                method = "yolo_seg+image"
+            else:
+                geometry["reason"] = ginfo.get("reason")
+            logger.info(f"Image geometry: {geometry}")
+        measured = geometry["source"] == "image"
+
+        if not measured:
+            for i, w in enumerate(walls):
+                w["id"] = f"wall_{i + 1}"
 
         # Step 2.5: ИИ-судья (вердикты по детекциям, проверенные по изображению).
         # До комнат — чтобы комнаты строились по исправленным стенам. Любой отказ
@@ -155,7 +181,10 @@ class ParsingPipeline:
         # Step 3: Detect rooms
         if progress_callback:
             progress_callback("detecting_rooms", 60)
-        rooms = self.room_detector.detect(preprocessed, walls)
+        rooms = self._vector_rooms(walls) if measured else []
+        if not rooms:
+            # стены не замкнулись (или старый путь) — прежний растровый детектор
+            rooms = self.room_detector.detect(preprocessed, walls)
 
         # Step 4: Labels
         labels = []
@@ -196,8 +225,13 @@ class ParsingPipeline:
         if progress_callback:
             progress_callback("normalizing", 95)
         walls, rooms, doors, windows, labels, sc, tx = self._normalize(
-            walls, rooms, doors, windows, labels, preprocessed["processed_size"]
+            walls, rooms, doors, windows, labels, preprocessed["processed_size"], precise=measured
         )
+        # как лечь исходной картинке под план в редакторе: x_норм = x_ориг·scale + dx
+        dx, dy = tx(0.0, 0.0)
+        geometry["norm"] = {"scale": round(sc, 6), "dx": round(float(dx), 2), "dy": round(float(dy), 2)}
+        if orig_bgr is not None:
+            geometry["image_size"] = [int(orig_bgr.shape[1]), int(orig_bgr.shape[0])]
         if ai_review:
             ai_review = transform_audit(ai_review, tx, sc)
 
@@ -215,8 +249,21 @@ class ParsingPipeline:
         scale["floor_px"] = round(floor_px_norm, 1)
         scale["floor_confident"] = bool(floor_ok)
 
-        # ✅ Регуляризация: снап координат к сетке → ровные стыки и углы
-        walls = self._regularize_walls(walls)
+        if measured:
+            # Масштаб по дверям: проём в свету стандартен (~0.85 м), а его ширина
+            # теперь снята с чертежа точно. Прежняя оценка «комната ≈ 5 м» врала
+            # в 1.6-3 раза. Площадь, введённая на Confirm, по-прежнему точнее.
+            ppm_doors = self._ppm_from_doors(doors)
+            if ppm_doors:
+                scale.update(pixels_per_meter=ppm_doors, unit="m", estimated=True, scale_method="doors")
+            ppm_now = scale.get("pixels_per_meter")
+            for room in rooms:
+                a = plan_render.Polygon(room["polygon"]).area if len(room["polygon"]) >= 3 else 0.0
+                room["area_sqm"] = round(a / (ppm_now * ppm_now), 1) if ppm_now else 0
+        else:
+            # ✅ Регуляризация: снап координат к сетке → ровные стыки и углы
+            # (стены по изображению уже ровные и сведены в узлы)
+            walls = self._regularize_walls(walls)
 
         # ✅ Строим polygon
         walls = self._build_wall_polygons(walls)
@@ -224,10 +271,7 @@ class ParsingPipeline:
         # ✅ Union стен → монолитные контуры с чистыми углами + проёмы дверей
         # толщина стен — от реального масштаба (ppm), не от пикселей
         ppm = (scale or {}).get("pixels_per_meter") if scale else None
-        render_walls, openings = self._build_render_walls(walls, doors, windows, ppm)
-
-
-
+        render_walls, openings = self._build_render_walls(walls, doors, windows, ppm, measured=measured)
 
         result = {
             "rooms": rooms,
@@ -239,6 +283,7 @@ class ParsingPipeline:
             "labels": labels,
             "scale": scale,
             "method": method,
+            "geometry": geometry,
         }
         if ai_review is not None:
             result["ai_review"] = ai_review
@@ -501,8 +546,8 @@ class ParsingPipeline:
                  [("window", o) for o in (windows or [])])
         for typ, op in items:
             pos = op.get("position")
-            if not pos:
-                continue
+            if not pos or op.get("snapped"):
+                continue                      # уже снят с разрыва стены (plan_geometry)
             yolo_w = max(int(op.get("width", 40)), 8)
             # ближайшая стена + проекция центра проёма на её ось
             best = None
@@ -584,7 +629,76 @@ class ParsingPipeline:
             op["width"] = int(run)
             op["snapped"] = True
 
-    def _build_render_walls(self, walls, doors=None, windows=None, ppm=None):
+    def _vector_rooms(self, walls):
+        """
+        Комнаты как куски свободного места между стенами (проёмы закрыты). Точные
+        полигоны вместо прежних «коробок» растрового детектора; пересчитываются
+        из стен после любой правки. Тип — грубая догадка по доле площади.
+        """
+        if not walls:
+            return []
+        halves = sorted(max(float(w.get("thickness") or 0), WALL_THICKNESS_MIN_PX) / 2 for w in walls)
+        med = halves[len(halves) // 2]
+        try:
+            polys = plan_render.free_space_rooms(
+                walls, lambda w: max(float(w.get("thickness") or 0), WALL_THICKNESS_MIN_PX) / 2,
+                min_area=(8 * med) ** 2, min_inradius=4 * med)
+        except Exception as e:
+            logger.warning(f"vector rooms failed: {e}")
+            return []
+        total = sum(g.area for g in polys) or 1.0
+        polys.sort(key=lambda g: -g.area)
+        rooms = []
+        for i, g in enumerate(polys):
+            share = g.area / total
+            minx, miny, maxx, maxy = g.bounds
+            aspect = max(maxx - minx, maxy - miny) / max(min(maxx - minx, maxy - miny), 1.0)
+            if i == 0 and len(polys) > 1:
+                typ = "living_room"
+            elif share < 0.09:
+                typ = "corridor" if aspect > 2.2 else "bathroom"
+            elif share < 0.16:
+                typ = "kitchen"
+            else:
+                typ = "bedroom"
+            rooms.append({
+                "id": f"room_{i + 1}", "type": typ, "label": ROOM_LABELS.get(typ, typ),
+                "polygon": [[round(x, 2), round(y, 2)] for x, y in list(g.exterior.coords)[:-1]],
+                "area_sqm": 0, "area_px": float(g.area),
+            })
+        return rooms
+
+    def _ppm_from_doors(self, doors):
+        """Пикселей на метр по дверям, снятым с разрыва стены. None — дверей нет."""
+        widths = sorted(float(d["width"]) for d in (doors or []) if d.get("snapped") and d.get("width"))
+        if not widths:
+            return None
+        return round(widths[len(widths) // 2] / DOOR_CLEAR_WIDTH_M, 2)
+
+    def _half_of(self, wall):
+        return max(float(wall.get("thickness") or 0), WALL_THICKNESS_MIN_PX) / 2.0
+
+    def _build_render_walls(self, walls, doors=None, windows=None, ppm=None, measured=False):
+        """
+        measured=True — стены с реальной толщиной (геометрия по изображению):
+        у каждой своя толщина, узлы достраиваются (см. plan_render). Ниже —
+        прежний путь для стен YOLO и старых проектов: одна толщина от масштаба.
+        """
+        if measured:
+            def width_for(typ, op):
+                raw = float(op.get("width", 80))
+                if op.get("snapped"):
+                    return raw
+                if typ == "door":
+                    return self._standard_door_width(raw, ppm)
+                return min(raw, WINDOW_WIDTH_MAX_M * ppm) if ppm and ppm > 0 else raw
+
+            return plan_render.build_render(
+                walls, doors, windows, self._half_of, width_for,
+                {"door": (0.0, DOOR_HEAD_M), "window": (WINDOW_SILL_M, WINDOW_HEAD_M)})
+        return self._build_render_walls_uniform(walls, doors, windows, ppm)
+
+    def _build_render_walls_uniform(self, walls, doors=None, windows=None, ppm=None):
         """
         Строит монолитный контур стен через БУФЕР СЕТИ центральных линий.
 
@@ -944,7 +1058,7 @@ class ParsingPipeline:
                             doors.append({"id": f"door_{idx}", "position": [px, py], "width": int(gap)})
         return doors
 
-    def _normalize(self, walls, rooms, doors, windows, labels, processed_size):
+    def _normalize(self, walls, rooms, doors, windows, labels, processed_size, precise=False):
         all_x, all_y = [], []
         for w in walls:
             all_x.extend([w["start"][0], w["end"][0]])
@@ -969,20 +1083,28 @@ class ParsingPipeline:
         sh = max(mxy - mny, 1)
         sc = min(TARGET_WIDTH / sw, TARGET_HEIGHT / sh)
 
-        def tx(x, y):
-            return int((x - mnx) * sc + PADDING), int((y - mny) * sc + PADDING)
+        if precise:
+            # стены по изображению: без округления до целого (иначе тонкая стена
+            # гуляет на полпикселя относительно своей толщины) и толщина в масштабе
+            def tx(x, y):
+                return round((x - mnx) * sc + PADDING, 2), round((y - mny) * sc + PADDING, 2)
+        else:
+            def tx(x, y):
+                return int((x - mnx) * sc + PADDING), int((y - mny) * sc + PADDING)
 
         for w in walls:
             w["start"] = list(tx(*w["start"]))
             w["end"] = list(tx(*w["end"]))
+            if precise and w.get("thickness"):
+                w["thickness"] = round(float(w["thickness"]) * sc, 2)
         for r in rooms:
             r["polygon"] = [list(tx(*p)) for p in r["polygon"]]
         for d in doors:
             d["position"] = list(tx(*d["position"]))
-            d["width"] = max(int(d.get("width", 80) * sc), 10)
+            d["width"] = round(d.get("width", 80) * sc, 2) if precise else max(int(d.get("width", 80) * sc), 10)
         for w in windows:
             w["position"] = list(tx(*w["position"]))
-            w["width"] = max(int(w.get("width", 100) * sc), 10)
+            w["width"] = round(w.get("width", 100) * sc, 2) if precise else max(int(w.get("width", 100) * sc), 10)
         for l in labels:
             if l["position"] != [0, 0]:
                 l["position"] = list(tx(*l["position"]))

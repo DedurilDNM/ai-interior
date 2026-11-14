@@ -1,0 +1,219 @@
+"""
+Офлайн-тесты геометрии по изображению: синтетические планы + подставной YOLO.
+Запуск: venv\\Scripts\\python -m pytest tests -q
+"""
+
+import cv2
+import numpy as np
+import pytest
+from shapely.geometry import Point
+from shapely.ops import unary_union
+
+from app.parsing import image_walls as iw
+from app.parsing import plan_geometry as pg
+from app.parsing import plan_render as pr
+
+OUT_T, IN_T = 20, 8     # толщина наружных стен и перегородки, px
+
+
+def rect_poly(x1, y1, x2, y2, grow=3):
+    """«Маска YOLO» стены: её прямоугольник, раздутый на несколько px (YOLO размыт)."""
+    return {"poly": np.array([[x1 - grow, y1 - grow], [x2 + grow, y1 - grow], [x2 + grow, y2 + grow], [x1 - grow, y2 + grow]],
+                             np.float32), "box": [x1, y1, x2, y2], "conf": 0.9}
+
+
+def filled_plan(wall=(60, 60, 60), floor=(255, 255, 255)):
+    """
+    Квартира 500×300: наружные стены 20 px, перегородка 8 px с дверью 60 px,
+    окно 100 px в верхней стене (линии остекления), диван у стены, золотая плашка.
+    → (img, raw-детекции YOLO, истина).
+    """
+    img = np.full((420, 640, 3), floor, np.uint8)
+    cv2.rectangle(img, (60, 60), (560, 80), wall, -1)        # верх
+    cv2.rectangle(img, (60, 340), (560, 360), wall, -1)      # низ
+    cv2.rectangle(img, (60, 60), (80, 360), wall, -1)        # лево
+    cv2.rectangle(img, (540, 60), (560, 360), wall, -1)      # право
+    cv2.rectangle(img, (296, 80), (304, 340), wall, -1)      # перегородка x=300
+    cv2.rectangle(img, (296, 180), (304, 240), floor, -1)    # дверь в перегородке: y 180..240
+    cv2.rectangle(img, (380, 60), (480, 80), floor, -1)      # окно в верхней стене: x 380..480
+    for y in (64, 70, 76):
+        cv2.line(img, (380, y), (480, y), (120, 120, 120), 1)
+    cv2.rectangle(img, (90, 250), (190, 330), (112, 112, 112), -1)   # диван (серый, почти как стена)
+    cv2.rectangle(img, (400, 200), (470, 270), (80, 140, 170), -1)   # золотая плашка (BGR)
+    raw = {
+        "walls": [rect_poly(60, 60, 560, 80), rect_poly(60, 340, 560, 360), rect_poly(60, 60, 80, 360),
+                  rect_poly(540, 60, 560, 360), rect_poly(296, 80, 304, 340),
+                  rect_poly(90, 250, 96, 330)],                       # ложная «стена» по краю дивана
+        "doors": [{"box": [300, 180, 360, 240], "conf": 0.9}],        # бокс с дугой — сбоку от стены
+        "windows": [{"box": [380, 60, 480, 80], "conf": 0.8}],
+    }
+    return img, raw
+
+
+def geometry(img, raw):
+    yolo_walls = [{"start": [w["box"][0], (w["box"][1] + w["box"][3]) / 2], "end": [w["box"][2], (w["box"][1] + w["box"][3]) / 2]}
+                  if w["box"][2] - w["box"][0] > w["box"][3] - w["box"][1] else
+                  {"start": [(w["box"][0] + w["box"][2]) / 2, w["box"][1]], "end": [(w["box"][0] + w["box"][2]) / 2, w["box"][3]]}
+                  for w in raw["walls"]]
+    return pg.assemble(img, raw, yolo_walls)
+
+
+def find_wall(walls, horizontal, coord, tol=3):
+    for w in walls:
+        is_h = w["start"][1] == w["end"][1]
+        c = w["start"][1] if is_h else w["start"][0]
+        if is_h == horizontal and abs(c - coord) <= tol:
+            return w
+    return None
+
+
+# ───────────── стены ─────────────
+
+def test_walls_get_real_thickness_and_position():
+    img, raw = filled_plan()
+    geo, info = geometry(img, raw)
+    assert geo is not None and info["filled"]
+    top = find_wall(geo["walls"], True, 70)
+    part = find_wall(geo["walls"], False, 300)
+    assert top and abs(top["thickness"] - OUT_T) <= 1.5
+    assert part and abs(part["thickness"] - IN_T) <= 1.5      # перегородка тоньше наружной стены
+    # стены сшиты через проёмы и сведены в узлы на осевых
+    assert abs(top["start"][0] - 70) <= 2 and abs(top["end"][0] - 550) <= 2
+    assert abs(part["start"][1] - 70) <= 2 and abs(part["end"][1] - 350) <= 2
+
+
+def test_furniture_and_colored_label_are_not_walls():
+    img, raw = filled_plan()
+    geo, _ = geometry(img, raw)
+    assert len(geo["walls"]) == 5, [(w["start"], w["end"]) for w in geo["walls"]]
+    for w in geo["walls"]:                                    # ни одна стена не лежит в диване/плашке
+        mx, my = (w["start"][0] + w["end"][0]) / 2, (w["start"][1] + w["end"][1]) / 2
+        assert not (90 <= mx <= 190 and 250 <= my <= 330)
+        assert not (400 <= mx <= 470 and 200 <= my <= 270)
+
+
+@pytest.mark.parametrize("wall,floor", [((60, 60, 60), (255, 255, 255)), ((0, 0, 0), (225, 240, 225)),
+                                        ((150, 150, 150), (255, 255, 255))])
+def test_wall_tone_is_learned_from_the_drawing(wall, floor):
+    img, raw = filled_plan(wall, floor)
+    geo, info = geometry(img, raw)
+    assert geo is not None and info["filled"] and abs(info["tone"] - wall[0]) <= 12
+    assert find_wall(geo["walls"], False, 300) is not None
+
+
+def test_slanted_wall_keeps_its_angle():
+    img = np.full((400, 500, 3), 255, np.uint8)
+    pts = np.array([[100, 80], [112, 76], [212, 316], [200, 320]], np.int32)   # полоса ~12 px под ~22° к вертикали
+    cv2.fillPoly(img, [pts], (40, 40, 40))
+    cv2.rectangle(img, (60, 60), (400, 76), (40, 40, 40), -1)
+    cv2.rectangle(img, (60, 320), (400, 336), (40, 40, 40), -1)
+    raw = {"walls": [{"poly": pts.astype(np.float32) + np.array([[-3, 0], [3, 0], [3, 0], [-3, 0]], np.float32),
+                      "box": [100, 76, 212, 320], "conf": 0.9},
+                     rect_poly(60, 60, 400, 76), rect_poly(60, 320, 400, 336)], "doors": [], "windows": []}
+    walls, info = iw.detect_image_walls(img, raw["walls"])
+    slanted = [w for w in walls if w["slanted"]]
+    assert len(slanted) == 1
+    dx, dy = slanted[0]["end"][0] - slanted[0]["start"][0], slanted[0]["end"][1] - slanted[0]["start"][1]
+    assert abs(abs(dx / dy) - 100 / 240) < 0.06               # наклон как на чертеже
+
+
+def test_outline_walls_are_filled_between_two_lines():
+    img = np.full((400, 600, 3), 255, np.uint8)
+    for (x1, y1, x2, y2) in [(60, 60, 540, 78), (60, 322, 540, 340), (60, 60, 78, 340), (522, 60, 540, 340)]:
+        cv2.rectangle(img, (x1, y1), (x2, y2), (0, 0, 0), 1)
+    cv2.line(img, (60, 30), (540, 30), (0, 0, 0), 1)          # размерная линия над планом
+    raw = {"walls": [rect_poly(60, 60, 540, 78), rect_poly(60, 322, 540, 340),
+                     rect_poly(60, 60, 78, 340), rect_poly(522, 60, 540, 340)], "doors": [], "windows": []}
+    walls, info = iw.detect_image_walls(img, raw["walls"])
+    assert not info["filled"]
+    top = find_wall(walls, True, 69)
+    assert top and abs(top["thickness"] - 19) <= 2            # канал + обе линии, не до размерной линии
+    assert len(walls) == 4
+
+
+def test_unreadable_drawing_falls_back():
+    img = np.full((300, 300, 3), 255, np.uint8)
+    geo, info = pg.assemble(img, {"walls": [rect_poly(50, 50, 250, 60)], "doors": [], "windows": []},
+                            [{"start": [50, 55], "end": [250, 55]}])
+    assert geo is None and info["reason"]
+
+
+# ───────────── проёмы ─────────────
+
+def test_door_and_window_come_from_wall_gaps():
+    img, raw = filled_plan()
+    geo, _ = geometry(img, raw)
+    assert len(geo["doors"]) == 1 and len(geo["windows"]) == 1
+    d, w = geo["doors"][0], geo["windows"][0]
+    assert d["snapped"] and abs(d["width"] - 60) <= 2          # ширина = разрыв стены, а не бокс с дугой
+    assert abs(d["position"][0] - 300) <= 2 and abs(d["position"][1] - 210) <= 2
+    assert w["snapped"] and abs(w["width"] - 100) <= 2 and abs(w["position"][0] - 430) <= 2
+
+
+def test_gap_without_detection_is_classified_by_drawing():
+    img, raw = filled_plan()
+    raw["doors"], raw["windows"] = [], []                      # YOLO не увидел ни двери, ни окна
+    geo, _ = geometry(img, raw)
+    assert [o["source"] for o in geo["windows"]] == ["gap+symbol"]   # линии остекления → окно
+    assert [o["source"] for o in geo["doors"]] == ["gap"]            # пустой разрыв дверной ширины → дверь
+
+
+def test_duplicate_detections_give_one_opening():
+    img, raw = filled_plan()
+    raw["doors"] = raw["doors"] * 3
+    raw["windows"] = raw["windows"] + [{"box": [384, 58, 476, 82], "conf": 0.6}]
+    geo, _ = geometry(img, raw)
+    assert len(geo["doors"]) == 1 and len(geo["windows"]) == 1
+
+
+def test_door_without_gap_is_dropped_on_filled_plan():
+    img, raw = filled_plan()
+    raw["doors"].append({"box": [150, 330, 210, 390], "conf": 0.9})   # «дверь» на сплошной нижней стене
+    geo, _ = geometry(img, raw)
+    assert len(geo["doors"]) == 1
+
+
+# ───────────── рендер и комнаты ─────────────
+
+def half_of(w):
+    return w["thickness"] / 2.0
+
+
+def test_corner_of_thick_and_thin_wall_is_solid_without_protrusion():
+    walls = [{"start": [0, 0], "end": [100, 0], "thickness": 20},      # толстая горизонтальная
+             {"start": [100, 0], "end": [100, 80], "thickness": 8}]    # тонкая вертикальная, общий узел (100, 0)
+    polys, exts = pr.wall_polygons(walls, half_of)
+    band = unary_union(polys)
+    assert exts[0][1] == pytest.approx(4) and exts[1][0] == pytest.approx(10)
+    assert band.contains(Point(103, -9)) and band.contains(Point(103, 9))   # угол закрыт до наружных граней
+    assert not band.contains(Point(105, 0)) and not band.contains(Point(100, -11))   # и не торчит за них
+    # 104×20 (горизонтальная) + 90×8 (вертикальная с удлинением) − 8×20 (их перекрытие)
+    assert band.area == pytest.approx(104 * 20 + 90 * 8 - 8 * 20, rel=0.01)
+
+
+def test_openings_are_cut_along_the_wall_including_slanted():
+    walls = [{"start": [0, 0], "end": [200, 100], "thickness": 12}]    # скошенная стена
+    doors = [{"position": [100, 50], "width": 40, "snapped": True}]
+    render, openings = pr.build_render(walls, doors, [], half_of, lambda t, o: o["width"],
+                                       {"door": (0.0, 2.1), "window": (0.8, 2.1)})
+    assert len(render) == 2 and len(openings) == 1                     # стена разрезана проёмом надвое
+    assert openings[0]["type"] == "door" and openings[0]["head_h"] == 2.1
+    from shapely.geometry import Polygon
+    assert Polygon(openings[0]["polygon"]).area == pytest.approx(40 * 12, rel=0.03)
+
+
+def test_rooms_are_free_space_between_walls():
+    img, raw = filled_plan()
+    geo, _ = geometry(img, raw)
+    rooms = pr.free_space_rooms(geo["walls"], half_of, min_area=1000, min_inradius=10)
+    assert len(rooms) == 2                                             # дверь в перегородке комнаты не сливает
+    areas = sorted(r.area for r in rooms)
+    assert areas[0] == pytest.approx((296 - 80) * (340 - 80), rel=0.03)
+    assert areas[1] == pytest.approx((540 - 304) * (340 - 80), rel=0.03)
+
+
+def test_pipeline_scale_from_doors():
+    from app.parsing.pipeline import DOOR_CLEAR_WIDTH_M, parsing_pipeline
+    doors = [{"width": 85.0, "snapped": True}, {"width": 86.0, "snapped": True}, {"width": 300.0, "snapped": False}]
+    assert parsing_pipeline._ppm_from_doors(doors) == pytest.approx(86.0 / DOOR_CLEAR_WIDTH_M, rel=0.01)
+    assert parsing_pipeline._ppm_from_doors([{"width": 50, "snapped": False}]) is None
