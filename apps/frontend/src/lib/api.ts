@@ -90,6 +90,19 @@ export async function saveParsedPlan(
   return (await api.put(`/projects/${projectId}/parsed-plan`, body)).data;
 }
 
+// Предпросмотр правок без сохранения: сервер считает комнаты, тела стен и вырезы
+// проёмов из стен редактора — то же самое, что уйдёт в 3D.
+export async function previewParsedPlan(
+  projectId: string,
+  data: any,
+  areaM2?: number | null,
+  signal?: AbortSignal,
+) {
+  const body: any = { data };
+  if (areaM2 && areaM2 > 0) body.area_m2 = areaM2;
+  return (await api.post(`/projects/${projectId}/parsed-plan/preview`, body, { signal })).data;
+}
+
 export async function generateLayout(projectId: string) {
   return (await api.post(`/projects/${projectId}/generate-layout`)).data;
 }

@@ -40,6 +40,8 @@ def get_scene_data(project_id: str, db: Session = Depends(get_db)):
             "z": min(ys),
             "width": max(xs) - min(xs),
             "depth": max(ys) - min(ys),
+            # точный контур пола (комнаты — свободное место между стенами)
+            "polygon": [[p[0] / ppm, p[1] / ppm] for p in poly],
         })
 
     walls_3d = []
@@ -67,7 +69,6 @@ def get_scene_data(project_id: str, db: Session = Depends(get_db)):
 
     render_walls_3d = []
 
-    print("DEBUG scene plan keys:", plan.keys())
     for rw in plan.get("render_walls", []):
         poly = [[p[0] / ppm, p[1] / ppm] for p in rw.get("polygon", [])]
         holes = [

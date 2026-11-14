@@ -13,6 +13,10 @@ class ParsedPlanData(BaseModel):
     scale: Optional[Any] = None
     # след ИИ-судьи (app/parsing/ai_reviewer.py): предложено/применено/отклонено
     ai_review: Optional[Any] = None
+    # откуда геометрия («image» — стены с реальной толщиной) и как подложить
+    # исходную картинку под план: geometry.norm {scale, dx, dy}, geometry.image_size
+    geometry: Optional[Any] = None
+    method: Optional[str] = None
 
 
 class ParsedPlanResponse(BaseModel):

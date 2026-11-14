@@ -46,6 +46,11 @@ DOOR_WIDTH_LARGE = 1.50
 # здесь НЕ запекаем). Двери и окна — единая модель {sill_h, head_h}:
 #   дверь: проём открыт снизу до head_h, выше — перемычка;
 #   окно:  подоконник 0..sill_h, стекло sill_h..head_h, перемычка выше.
+ROOM_LABELS_RU = {
+    "living_room": "Гостиная", "bedroom": "Спальня", "kitchen": "Кухня", "bathroom": "Санузел",
+    "corridor": "Коридор", "balcony": "Балкон", "storage": "Кладовая",
+}
+
 DOOR_CLEAR_WIDTH_M = 0.85  # типичный дверной проём в свету — масштаб по дверям
 DOOR_HEAD_M = 2.10        # высота дверного проёма (низ перемычки)
 WINDOW_SILL_M = 0.80      # высота подоконника
@@ -60,6 +65,19 @@ FLOOR_FLOOD_TOL = 18       # допуск цвета заливки фона
 FLOOR_WALL_THR = 120       # темнее этого = стена (исключаем из площади пола)
 FLOOR_MIN_FRAME_FRAC = 0.10  # квартира должна занять >10% кадра, иначе не уверены
 FLOOR_MIN_FLOOR_FRAC = 0.55  # пол >55% квартиры, иначе заливка утекла (пол≈фон)
+
+
+def _plain(obj):
+    """Рекурсивно привести numpy-скаляры и массивы к обычным типам Python."""
+    if isinstance(obj, dict):
+        return {k: _plain(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [_plain(v) for v in obj]
+    if isinstance(obj, np.ndarray):
+        return _plain(obj.tolist())
+    if isinstance(obj, np.generic):
+        return obj.item()
+    return obj
 
 
 class ParsingPipeline:
@@ -287,6 +305,10 @@ class ParsingPipeline:
         }
         if ai_review is not None:
             result["ai_review"] = ai_review
+
+        # Результат уходит в JSON-колонку БД: числа и флаги numpy (np.float64,
+        # np.bool_) json не сериализует — сохранение падало (поймано на копии БД).
+        result = _plain(result)
 
         logger.info(
             f"=== RESULT ({method}): "
@@ -655,6 +677,8 @@ class ParsingPipeline:
             aspect = max(maxx - minx, maxy - miny) / max(min(maxx - minx, maxy - miny), 1.0)
             if i == 0 and len(polys) > 1:
                 typ = "living_room"
+            elif share < 0.03:
+                typ = "storage"                     # ниша, шахта, кладовка
             elif share < 0.09:
                 typ = "corridor" if aspect > 2.2 else "bathroom"
             elif share < 0.16:
@@ -662,7 +686,7 @@ class ParsingPipeline:
             else:
                 typ = "bedroom"
             rooms.append({
-                "id": f"room_{i + 1}", "type": typ, "label": ROOM_LABELS.get(typ, typ),
+                "id": f"room_{i + 1}", "type": typ, "label": ROOM_LABELS_RU.get(typ, typ),
                 "polygon": [[round(x, 2), round(y, 2)] for x, y in list(g.exterior.coords)[:-1]],
                 "area_sqm": 0, "area_px": float(g.area),
             })

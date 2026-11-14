@@ -76,6 +76,27 @@ function Wall({ wall }: { wall: any }) {
 // ─── Room Floor ──────────────────────────────────────
 function RoomFloor({ room }: { room: any }) {
   const color = ROOM_FLOOR_COLORS[room.type] || '#F0F0F0';
+
+  // Пол по настоящему контуру комнаты (свободное место между стенами). Раньше
+  // это был прямоугольник по габариту — в Г-образных и скошенных комнатах он
+  // вылезал под соседние стены и наружу.
+  const geometry = useMemo(() => {
+    if (!room.polygon || room.polygon.length < 3) return null;
+    const shape = new THREE.Shape();
+    room.polygon.forEach((p: number[], i: number) => {
+      if (i === 0) shape.moveTo(p[0], -p[1]);
+      else shape.lineTo(p[0], -p[1]);
+    });
+    return new THREE.ShapeGeometry(shape);
+  }, [room.polygon]);
+
+  if (geometry) {
+    return (
+      <mesh geometry={geometry} position={[0, 0.01, 0]} rotation={[-Math.PI / 2, 0, 0]} receiveShadow>
+        <meshStandardMaterial color={color} side={THREE.DoubleSide} roughness={0.6} metalness={0} />
+      </mesh>
+    );
+  }
   return (
     <mesh
       position={[room.x + room.width / 2, 0.01, room.z + room.depth / 2]}
@@ -224,9 +245,12 @@ function Scene({ data }: { data: SceneData }) {
   ...(SHOW_FURNITURE ? data.furniture.map(f => f.x) : [])
 ];
 
+// Стены экструдируются из Shape(x, -y) и поворачиваются на -90° вокруг X, то есть
+// стоят в мире на z = +y. Раньше здесь стояло -p[1]: камера и свет целились в
+// зеркальную точку и план оказывался сбоку от центра вращения.
 const allZ = [
   ...wallsToRender.flatMap(w =>
-    w.polygon ? w.polygon.map((p: number[]) => -p[1]) : [w.z1, w.z2]
+    w.polygon ? w.polygon.map((p: number[]) => p[1]) : [w.z1, w.z2]
   ),
   ...data.doors.map(d => d.z),
   ...data.windows.map(w => w.z),

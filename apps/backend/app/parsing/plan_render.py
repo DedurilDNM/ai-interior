@@ -43,27 +43,43 @@ def _dist_to_segment(p, w):
 
 def wall_extensions(walls, half_of):
     """
-    Для каждой стены — (удлинение у start, удлинение у end): полтолщины самой
-    толстой стены, на осевой которой лежит этот конец (с поправкой на угол).
-    Свободный торец не удлиняется.
+    Для каждой стены — (удлинение у start, удлинение у end).
+
+    Удлинять нужно только в УГЛОВОМ узле, где конец стены встречается с концом
+    другой: тела обеих не доходят до наружной вершины угла. Для стен с
+    полутолщинами ha, hb и углом φ между ними (φ = 90° — прямой угол, 180° —
+    одна прямая) до вершины не хватает (hb + ha·cos φ) / sin φ: при 90° это
+    ровно hb, на пологом изломе — почти ноль (раньше стояло hb / sin φ, и на
+    изломе в 13° стены торчали друг из друга на три полутолщины).
+    Конец, упёртый в середину другой стены (Т-стык), уже лежит в её теле;
+    свободный торец остаётся как нарисован.
     """
     out = []
     for i, a in enumerate(walls):
         ux, uy, La = _dir(a)
         ext = [0.0, 0.0]
         if La > 0:
+            ha = half_of(a)
             for k, end in enumerate(("start", "end")):
+                # направление от узла вглубь стены a
+                ax, ay = (ux, uy) if end == "start" else (-ux, -uy)
                 for j, b in enumerate(walls):
                     if i == j:
                         continue
                     vx, vy, Lb = _dir(b)
-                    if Lb == 0 or _dist_to_segment(a[end], b) > NODE_TOL:
+                    if Lb == 0:
                         continue
-                    sin = abs(ux * vy - uy * vx)
-                    if sin < 0.2:
-                        continue                              # соосное продолжение — стыкуются торцами
-                    hb = half_of(b)
-                    ext[k] = max(ext[k], min(hb / sin, MAX_EXT_FACTOR * hb))
+                    for bend in ("start", "end"):
+                        if math.hypot(a[end][0] - b[bend][0], a[end][1] - b[bend][1]) > NODE_TOL:
+                            continue
+                        bx, by = (vx, vy) if bend == "start" else (-vx, -vy)
+                        sin = abs(ax * by - ay * bx)
+                        cos = ax * bx + ay * by
+                        if sin < 0.05:
+                            continue                          # одна прямая — стыкуются торцами
+                        hb = half_of(b)
+                        need = (hb + ha * cos) / sin
+                        ext[k] = max(ext[k], min(max(need, 0.0), MAX_EXT_FACTOR * max(ha, hb)))
         out.append(tuple(ext))
     return out
 

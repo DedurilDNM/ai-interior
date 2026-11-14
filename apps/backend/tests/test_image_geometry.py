@@ -212,6 +212,18 @@ def test_rooms_are_free_space_between_walls():
     assert areas[1] == pytest.approx((540 - 304) * (340 - 80), rel=0.03)
 
 
+def test_result_is_json_serializable(tmp_path):
+    # numpy-типы в результате роняли сохранение в БД (JSON-колонка)
+    import json
+    from app.parsing.pipeline import _plain
+    img, raw = filled_plan()
+    raw["doors"].append({"box": [np.float32(20), np.float32(180), np.float32(80), np.float32(240)], "conf": np.float32(0.9)})
+    geo, info = geometry(img, raw)
+    json.dumps(geo)                                   # геометрия сама отдаёт обычные типы
+    assert json.loads(json.dumps(_plain({"a": np.bool_(True), "b": [np.float64(1.5)], "c": np.arange(2)}))) == \
+        {"a": True, "b": [1.5], "c": [0, 1]}
+
+
 def test_pipeline_scale_from_doors():
     from app.parsing.pipeline import DOOR_CLEAR_WIDTH_M, parsing_pipeline
     doors = [{"width": 85.0, "snapped": True}, {"width": 86.0, "snapped": True}, {"width": 300.0, "snapped": False}]

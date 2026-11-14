@@ -107,6 +107,16 @@ function ScaleBadge({ method }: { method?: string }) {
       cls: "bg-green-50 text-green-800 border-green-300",
       dot: "bg-green-500",
     },
+    rooms_area: {
+      label: "Масштаб точный (по площади квартиры)",
+      cls: "bg-green-50 text-green-800 border-green-300",
+      dot: "bg-green-500",
+    },
+    doors: {
+      label: "Масштаб по дверям (уточните площадью)",
+      cls: "bg-amber-50 text-amber-800 border-amber-300",
+      dot: "bg-amber-500",
+    },
     "fallback_1.5": {
       label: "Масштаб приблизительный (×1.5)",
       cls: "bg-amber-50 text-amber-800 border-amber-300",

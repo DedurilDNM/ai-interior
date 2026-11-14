@@ -355,7 +355,7 @@ def build_openings(walls, yolo_doors, yolo_windows, gray, info):
                         continue
                     s, dd = _along(o, p)
                     if -o["thickness"] / 2 <= s <= _vec(o)[2] + o["thickness"] / 2 and abs(dd) <= o["thickness"] / 2.0:
-                        hit = step
+                        hit = float(step)
                         break
                 if hit:
                     break
@@ -386,9 +386,9 @@ def build_openings(walls, yolo_doors, yolo_windows, gray, info):
     for o in openings:
         pos = [(o["a"][0] + o["b"][0]) / 2.0, (o["a"][1] + o["b"][1]) / 2.0]
         width = math.hypot(o["b"][0] - o["a"][0], o["b"][1] - o["a"][1])
-        rec = {"position": [round(pos[0], 2), round(pos[1], 2)], "width": round(width, 2),
+        rec = {"position": [round(float(pos[0]), 2), round(float(pos[1]), 2)], "width": round(float(width), 2),
                "snapped": True, "source": o["source"],
-               "is_horizontal": abs(o["b"][0] - o["a"][0]) >= abs(o["b"][1] - o["a"][1])}
+               "is_horizontal": bool(abs(o["b"][0] - o["a"][0]) >= abs(o["b"][1] - o["a"][1]))}
         (doors if o["type"] == "door" else windows).append(rec)
 
     # (3) остальные детекции — проём в сплошной стене: дедуп по месту, позиция —
@@ -419,9 +419,9 @@ def build_openings(walls, yolo_doors, yolo_windows, gray, info):
         if any(math.hypot(pos[0] - r["position"][0], pos[1] - r["position"][1]) <= 0.5 * (o["size"] + r["width"]) / 2.0
                for r in doors + windows):
             continue                                       # уже есть проём на этом месте
-        rec = {"position": [round(pos[0], 2), round(pos[1], 2)], "width": round(o["size"], 2),
+        rec = {"position": [round(float(pos[0]), 2), round(float(pos[1]), 2)], "width": round(float(o["size"]), 2),
                "snapped": False, "source": "yolo",
-               "is_horizontal": abs(w["end"][0] - w["start"][0]) >= abs(w["end"][1] - w["start"][1])}
+               "is_horizontal": bool(abs(w["end"][0] - w["start"][0]) >= abs(w["end"][1] - w["start"][1]))}
         (doors if o["type"] == "door" else windows).append(rec)
 
     for i, d in enumerate(doors):
@@ -462,7 +462,8 @@ def snap_junctions(walls, tol=2.0):
                 # пересечение осевых: e + u*t = b.start + v*r
                 bx, by = b["start"][0] - e[0], b["start"][1] - e[1]
                 t = (bx * vy - by * vx) / cross
-                if abs(t) > b["thickness"] + a["thickness"] + tol:
+                # на пологом изломе осевые пересекаются далеко от торца — допуск по углу
+                if abs(t) > (b["thickness"] + a["thickness"]) / max(abs(cross), 0.15) + tol:
                     continue
                 if best is None or abs(t) < abs(best):
                     best = t
@@ -549,7 +550,7 @@ def assemble(img_bgr, raw, yolo_walls):
     walls = snap_junctions(walls)
     out_walls = []
     for i, w in enumerate(walls):
-        out_walls.append({"id": f"wall_{i + 1}", "start": w["start"], "end": w["end"],
-                          "thickness": round(float(w["thickness"]), 2)})
+        out_walls.append({"id": f"wall_{i + 1}", "start": [float(c) for c in w["start"]],
+                          "end": [float(c) for c in w["end"]], "thickness": round(float(w["thickness"]), 2)})
     info.update(walls=len(out_walls), doors=len(doors), windows=len(windows))
     return {"walls": out_walls, "doors": doors, "windows": windows}, info
