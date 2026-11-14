@@ -61,10 +61,11 @@ const DOOR = "#16A34A";
 const WINDOW = "#2563EB";
 
 type View = { x: number; y: number; w: number; h: number };
+type WallEnd = { id: string; end: "start" | "end" };
 
 type Drag =
   | { type: "pan"; x: number; y: number; vx: number; vy: number }
-  | { type: "node"; ends: { id: string; end: "start" | "end" }[]; anchor: Pt | null; began: boolean; origin: Pt }
+  | { type: "node"; ends: WallEnd[]; follow: (WallEnd & { mode: "x" | "y" })[]; anchor: Pt | null; began: boolean; origin: Pt }
   | { type: "wall"; id: string; origin: Pt; base: PlanState; ends: { id: string; end: "start" | "end" }[]; began: boolean }
   | { type: "opening"; kind: "door" | "window"; id: string; origin: Pt; began: boolean };
 
@@ -140,7 +141,9 @@ export default function PlanEditor(props: Props) {
 
   // ── что под курсором
   const hit = (p: Pt): { sel: Selection; node?: Pt } => {
-    for (const w of plan.walls) {
+    // в общем узле сходится несколько стен: тянуть должны ту, что выбрана
+    const chosen = selection?.kind === "wall" ? plan.walls.find((w) => w.id === selection.id) : null;
+    for (const w of chosen ? [chosen, ...plan.walls] : plan.walls) {
       for (const end of ["start", "end"] as const) {
         if (dist(p, pt(w[end])) <= tol) return { sel: { kind: "wall", id: w.id }, node: pt(w[end]) };
       }
@@ -217,11 +220,25 @@ export default function PlanEditor(props: Props) {
     if (!h.sel) { drag.current = { type: "pan", x: e.clientX, y: e.clientY, vx: view.x, vy: view.y }; setPanning(true); return; }
     if (h.node) {
       const ends = endsAt(h.node, plan.walls);
-      // ровную стену держим ровной: якорь — её второй конец
       const primary = plan.walls.find((w) => w.id === h.sel!.id)!;
       const which = dist(h.node, pt(primary.start)) <= dist(h.node, pt(primary.end)) ? "start" : "end";
-      const anchor = pt(primary[which === "start" ? "end" : "start"]);
-      drag.current = { type: "node", ends, anchor, began: false, origin: p };
+      // Свободный конец одной стены: якорь — её второй конец (стена остаётся ровной,
+      // пока её не увели заметно в сторону). Общий угол нескольких стен: ровные
+      // стены остаются ровными — их вторые концы едут следом по одной координате,
+      // как при изменении размера комнаты. Alt — свободное перемещение узла.
+      const follow: (WallEnd & { mode: "x" | "y" })[] = [];
+      if (ends.length >= 2 && !e.altKey) {
+        for (const en of ends) {
+          const w = plan.walls.find((x) => x.id === en.id)!;
+          const horiz = Math.abs(w.start[1] - w.end[1]) < 0.01, vert = Math.abs(w.start[0] - w.end[0]) < 0.01;
+          if (!horiz && !vert) continue;
+          for (const f of endsAt(pt(w[en.end === "start" ? "end" : "start"]), plan.walls)) {
+            if (!ends.some((x) => x.id === f.id && x.end === f.end)) follow.push({ ...f, mode: horiz ? "y" : "x" });
+          }
+        }
+      }
+      const anchor = ends.length === 1 ? pt(primary[which === "start" ? "end" : "start"]) : null;
+      drag.current = { type: "node", ends, follow, anchor, began: false, origin: p };
     } else if (h.sel.kind === "wall") {
       const w = plan.walls.find((x) => x.id === h.sel!.id)!;
       const ends = [...endsAt(pt(w.start), plan.walls), ...endsAt(pt(w.end), plan.walls), ...endsOnWall(w, plan.walls)];
@@ -251,11 +268,16 @@ export default function PlanEditor(props: Props) {
     }
     if (d.type === "node") {
       const moving = (id: string, end: "start" | "end") => d.ends.some((x) => x.id === id && x.end === end);
-      const q = snapWithLock(d.anchor, p, plan.walls, tol, moving).p;
+      const tied = (id: string, end: "start" | "end") => moving(id, end) || d.follow.some((x) => x.id === id && x.end === end);
+      const q = snapWithLock(d.anchor, p, plan.walls, tol, tied).p;
       const walls = plan.walls.map((w) => {
         let nw = w;
         for (const end of ["start", "end"] as const) {
-          if (moving(w.id, end)) nw = { ...nw, [end]: [round2(q.x), round2(q.y)] };
+          if (moving(w.id, end)) { nw = { ...nw, [end]: [round2(q.x), round2(q.y)] }; continue; }
+          for (const f of d.follow) {
+            if (f.id !== w.id || f.end !== end) continue;
+            nw = { ...nw, [end]: f.mode === "y" ? [nw[end][0], round2(q.y)] : [round2(q.x), nw[end][1]] };
+          }
         }
         return nw;
       });

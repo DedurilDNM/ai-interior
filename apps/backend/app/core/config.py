@@ -28,8 +28,9 @@ class Settings(BaseSettings):
     AI_API_KEY: str = ""
     AI_API_BASE: str = "https://neuroapi.host/v1"
     AI_MODEL: str = "gpt-4o"
-    # ИИ-судья детекции при парсинге. Выключен, пока не замерен на реальных
-    # планах: включать после замера (tools/eval_ai_review.py).
+    # ИИ-судья детекции при парсинге (платный запрос к VLM). Работает только на
+    # запасном пути — когда стены не удалось снять с изображения и план собран
+    # по стенам YOLO; при геометрии по изображению он не вызывается.
     AI_REVIEW_ENABLED: bool = False
 
     model_config = SettingsConfigDict(
