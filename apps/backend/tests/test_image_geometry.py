@@ -171,6 +171,22 @@ def test_outline_walls_are_filled_between_two_lines():
     assert len(walls) == 4
 
 
+def test_random_picture_is_not_a_plan():
+    import math
+    img, raw = filled_plan()
+    geo, _ = geometry(img, raw)
+    assert pg.looks_like_plan(geo["walls"])
+    # тот же план, повёрнутый на 30°, — всё ещё план
+    c, s_ = math.cos(math.radians(30)), math.sin(math.radians(30))
+    turned = [dict(w, start=[w["start"][0] * c - w["start"][1] * s_, w["start"][0] * s_ + w["start"][1] * c],
+                   end=[w["end"][0] * c - w["end"][1] * s_, w["end"][0] * s_ + w["end"][1] * c]) for w in geo["walls"]]
+    assert pg.looks_like_plan(turned)
+    # «стены» по окружности (шина, колесо) — не план
+    ring = [{"start": [100 * math.cos(a), 100 * math.sin(a)], "end": [100 * math.cos(a + 0.3), 100 * math.sin(a + 0.3)]}
+            for a in [i * 0.3 for i in range(21)]]
+    assert pg.ortho_share(ring) < 0.3 and not pg.looks_like_plan(ring)
+
+
 def test_unreadable_drawing_falls_back():
     img = np.full((300, 300, 3), 255, np.uint8)
     geo, info = pg.assemble(img, {"walls": [rect_poly(50, 50, 250, 60)], "doors": [], "windows": []},

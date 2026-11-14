@@ -181,6 +181,17 @@ class ParsingPipeline:
             for i, w in enumerate(walls):
                 w["id"] = f"wall_{i + 1}"
 
+        # Не план: YOLO «находит стены» и на посторонних картинках, но у плана они
+        # образуют прямоугольную сетку. Отдаём пустой результат — задача завершится
+        # честной ошибкой «не похоже на план», а не квартирой из мусора.
+        if yolo_result is not None and not plan_geometry.looks_like_plan(walls):
+            logger.info(f"Not a floor plan: ortho share {plan_geometry.ortho_share(walls):.2f}, walls {len(walls)}")
+            return {
+                "rooms": [], "walls": [], "render_walls": [], "openings": [],
+                "doors": [], "windows": [], "labels": [], "scale": None,
+                "method": method, "geometry": dict(geometry, reason="стены не образуют план"),
+            }
+
         # Step 2.5: ИИ-судья (вердикты по детекциям, проверенные по изображению).
         # До комнат — чтобы комнаты строились по исправленным стенам. Любой отказ
         # ИИ не ломает парсинг: результат YOLO остаётся как есть.

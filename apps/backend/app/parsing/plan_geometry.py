@@ -528,6 +528,36 @@ def snap_junctions(walls, tol=2.0):
     return res
 
 
+# ───────────────────────── план или нет ─────────────────────────
+
+MIN_ORTHO_SHARE = 0.5
+
+
+def ortho_share(walls):
+    """
+    Доля длины стен, идущих в двух взаимно перпендикулярных направлениях (с
+    допуском ±7.5°). У плана квартиры стены образуют прямоугольную сетку, даже
+    если чертёж повёрнут или есть эркер: замерено 0.81–1.0 на 33 планах. У
+    случайной картинки, в которой YOLO «нашёл стены», направления размазаны
+    (шина — 0.15).
+    """
+    bins = [0.0] * 18                                  # направление по модулю 90°, шаг 5°
+    for w in walls:
+        dx, dy = w["end"][0] - w["start"][0], w["end"][1] - w["start"][1]
+        L = math.hypot(dx, dy)
+        if L > 0:
+            bins[int((math.degrees(math.atan2(dy, dx)) % 90.0) // 5) % 18] += L
+    total = sum(bins)
+    if total == 0:
+        return 0.0
+    k = max(range(18), key=lambda i: bins[i])
+    return (bins[k] + bins[(k - 1) % 18] + bins[(k + 1) % 18]) / total
+
+
+def looks_like_plan(walls):
+    return len(walls) >= 3 and ortho_share(walls) >= MIN_ORTHO_SHARE
+
+
 # ───────────────────────── сборка ─────────────────────────
 
 MIN_COVERAGE = 0.6   # стены по изображению должны покрывать хотя бы столько длины стен YOLO
