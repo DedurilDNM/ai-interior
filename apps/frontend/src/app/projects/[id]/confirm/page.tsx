@@ -442,6 +442,12 @@ export default function ConfirmPlanPage() {
                 </div>
               ))}
           </div>
+          {!geometry?.source && (
+            <p className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded p-2">
+              Этот план распознан прежней версией: стены одной толщины, исходная картинка под план не подкладывается.
+              Запустите распознавание заново на странице проекта — стены, проёмы и комнаты снимутся с чертежа точнее.
+            </p>
+          )}
           {geometry?.source === "yolo" && (
             <p className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded p-2">
               Стены этого чертежа не удалось снять с изображения — показано грубое распознавание. Скорее всего, понадобится больше правок.
