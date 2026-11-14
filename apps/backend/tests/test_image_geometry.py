@@ -166,6 +166,24 @@ def test_duplicate_detections_give_one_opening():
     assert len(geo["doors"]) == 1 and len(geo["windows"]) == 1
 
 
+def test_detection_must_cover_the_gap():
+    # два куска стены на одной линии далеко друг от друга и дверь между ними:
+    # это не проём во всю длину разрыва
+    img = np.full((420, 640, 3), 255, np.uint8)
+    cv2.rectangle(img, (60, 60), (560, 80), (60, 60, 60), -1)
+    cv2.rectangle(img, (60, 340), (560, 360), (60, 60, 60), -1)
+    cv2.rectangle(img, (60, 60), (80, 360), (60, 60, 60), -1)
+    cv2.rectangle(img, (540, 60), (560, 360), (60, 60, 60), -1)
+    cv2.rectangle(img, (80, 196), (160, 204), (60, 60, 60), -1)      # обрывки перегородки y=200
+    cv2.rectangle(img, (440, 196), (540, 204), (60, 60, 60), -1)     # между ними 280 px пустоты
+    raw = {"walls": [rect_poly(60, 60, 560, 80), rect_poly(60, 340, 560, 360), rect_poly(60, 60, 80, 360),
+                     rect_poly(540, 60, 560, 360), rect_poly(80, 196, 160, 204), rect_poly(440, 196, 540, 204)],
+           "doors": [{"box": [270, 200, 330, 260], "conf": 0.9}], "windows": []}
+    geo, _ = geometry(img, raw)
+    assert geo["doors"] == []
+    assert len([w for w in geo["walls"] if w["start"][1] == w["end"][1] and abs(w["start"][1] - 200) < 3]) == 2
+
+
 def test_door_without_gap_is_dropped_on_filled_plan():
     img, raw = filled_plan()
     raw["doors"].append({"box": [150, 330, 210, 390], "conf": 0.9})   # «дверь» на сплошной нижней стене

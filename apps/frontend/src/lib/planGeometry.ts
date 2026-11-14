@@ -103,6 +103,27 @@ export function orthoLock(from: Pt, to: Pt, degrees = 7): Pt {
   return to;
 }
 
+// Привязка + ровность вместе. Если отрезок from→p почти ровный, он остаётся строго
+// горизонтальным/вертикальным, а привязка даёт только координату вдоль него: конец
+// встаёт на осевую соседней стены, но стена не становится наклонной из-за пары
+// пикселей (замечено на первой же нарисованной перегородке).
+export function snapWithLock(
+  from: Pt | null,
+  p: Pt,
+  walls: Wall[],
+  tol: number,
+  skip: (wallId: string, end: "start" | "end") => boolean = () => false,
+): { p: Pt; snapped: boolean } {
+  const s = snapPoint(p, walls, tol, skip);
+  if (!from) return { p: s.p, snapped: !!s.kind };
+  const locked = orthoLock(from, p);
+  const horizontal = locked.y === from.y && locked !== p;
+  const vertical = locked.x === from.x && locked !== p;
+  if (!horizontal && !vertical) return { p: s.p, snapped: !!s.kind };
+  if (!s.kind) return { p: locked, snapped: false };
+  return { p: horizontal ? { x: s.p.x, y: from.y } : { x: from.x, y: s.p.y }, snapped: true };
+}
+
 // Концы стен, лежащие в данной точке (один узел)
 export function endsAt(p: Pt, walls: Wall[], tol = NODE_TOL) {
   const out: { id: string; end: "start" | "end" }[] = [];

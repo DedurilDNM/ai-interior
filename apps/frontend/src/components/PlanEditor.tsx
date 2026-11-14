@@ -21,7 +21,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Opening, PlanState, Pt, Room, Wall, defaultThickness, dist, endsAt, endsOnWall, median, nearestWall,
-  newId, openingSegment, orthoLock, polygonPath, projectOnWall, pt, round2, seatOpening, snapPoint, wallLength,
+  newId, openingSegment, polygonPath, projectOnWall, pt, round2, seatOpening, snapPoint, snapWithLock, wallLength,
 } from "@/lib/planGeometry";
 import type { AiGhost } from "@/components/AiReviewPanel";
 
@@ -189,16 +189,17 @@ export default function PlanEditor(props: Props) {
   // ── указатель
   const onPointerDown = (e: React.PointerEvent) => {
     const p = toPlan(e);
-    (e.currentTarget as Element).setPointerCapture(e.pointerId);
+    // захват — чтобы перетаскивание не обрывалось за краем холста; на части устройств
+    // (и в автотестах) указатель захватить нельзя — это не повод ронять жест
+    try { (e.currentTarget as Element).setPointerCapture(e.pointerId); } catch { /* без захвата */ }
     if (e.button === 1 || e.button === 2) {
       drag.current = { type: "pan", x: e.clientX, y: e.clientY, vx: view.x, vy: view.y };
       setPanning(true);
       return;
     }
     if (tool === "wall") {
-      const s = snapPoint(p, plan.walls, tol);
-      if (!drawStart) { setDrawStart(s.p); return; }
-      const end = s.kind ? s.p : orthoLock(drawStart, p);
+      if (!drawStart) { setDrawStart(snapPoint(p, plan.walls, tol).p); return; }
+      const end = snapWithLock(drawStart, p, plan.walls, tol).p;
       if (dist(drawStart, end) > 4 * unit) {
         onBegin();
         const w: Wall = { id: newId("wall"), start: [round2(drawStart.x), round2(drawStart.y)],
@@ -250,8 +251,7 @@ export default function PlanEditor(props: Props) {
     }
     if (d.type === "node") {
       const moving = (id: string, end: "start" | "end") => d.ends.some((x) => x.id === id && x.end === end);
-      const s = snapPoint(p, plan.walls, tol, moving);
-      const q = s.kind || !d.anchor ? s.p : orthoLock(d.anchor, p);
+      const q = snapWithLock(d.anchor, p, plan.walls, tol, moving).p;
       const walls = plan.walls.map((w) => {
         let nw = w;
         for (const end of ["start", "end"] as const) {
@@ -311,8 +311,7 @@ export default function PlanEditor(props: Props) {
 
   const drawEnd = useMemo(() => {
     if (!drawStart || !cursor) return null;
-    const s = snapPoint(cursor, plan.walls, tol);
-    return s.kind ? s.p : orthoLock(drawStart, cursor);
+    return snapWithLock(drawStart, cursor, plan.walls, tol).p;
   }, [drawStart, cursor, plan.walls, tol]);
 
   const snapMark = useMemo(() => {

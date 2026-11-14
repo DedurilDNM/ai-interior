@@ -199,6 +199,29 @@ class _Footprint:
         return 0 <= x < w and 0 <= y < h and bool(self.inside[y, x])
 
 
+def _gap_coverage(dets, idxs, pa, pb):
+    """Какую долю разрыва pa→pb закрывают боксы детекций (объединение их проекций на ось)."""
+    gap = math.hypot(pb[0] - pa[0], pb[1] - pa[1])
+    if gap <= 0:
+        return 0.0
+    ux, uy = (pb[0] - pa[0]) / gap, (pb[1] - pa[1]) / gap
+    spans = []
+    for k in idxs:
+        b = dets[k]["box"]
+        ts = [(x - pa[0]) * ux + (y - pa[1]) * uy for x in (b[0], b[2]) for y in (b[1], b[3])]
+        lo, hi = max(0.0, min(ts)), min(gap, max(ts))
+        if hi > lo:
+            spans.append((lo, hi))
+    spans.sort()
+    covered, end = 0.0, 0.0
+    for lo, hi in spans:
+        lo = max(lo, end)
+        if hi > lo:
+            covered += hi - lo
+            end = hi
+    return covered / gap
+
+
 def _is_exterior(footprint, mid, nx, ny, thickness, extent):
     """Разрыв в наружной стене: точка за одной из граней стены лежит вне силуэта квартиры."""
     off = thickness / 2.0 + 0.03 * extent
@@ -263,6 +286,11 @@ def build_openings(walls, yolo_doors, yolo_windows, gray, info):
         """Разрыв pa→pb → [(type, a, b, source)]; пусто — это не проём."""
         gap = math.hypot(pb[0] - pa[0], pb[1] - pa[1])
         idxs = _dets_in_gap(dets, used, pa, pb, t)
+        # Детекция должна ЗАКРЫВАТЬ разрыв, а не просто попадать в него: два
+        # несвязанных куска стены на одной линии с дверью где-то между ними
+        # давали «дверь» во всю длину разрыва (замерено: 194 px при боксе 71 px).
+        if idxs and _gap_coverage(dets, idxs, pa, pb) < 0.5:
+            idxs = []
         if idxs:
             used.update(idxs)                              # всё в одном разрыве — одна дверь/окно
             types = {dets[k]["type"] for k in idxs}
