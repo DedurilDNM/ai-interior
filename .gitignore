@@ -31,3 +31,4 @@ _*_log.txt
 # локальные настройки инструментов
 .claude/settings.local.json
 .impeccable/
+_eval_geo/
