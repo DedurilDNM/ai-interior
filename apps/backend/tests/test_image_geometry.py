@@ -117,6 +117,46 @@ def test_slanted_wall_keeps_its_angle():
     assert abs(abs(dx / dy) - 100 / 240) < 0.06               # наклон как на чертеже
 
 
+def test_bent_component_is_split_but_bump_is_not():
+    # эркер: две косые стены сходятся в вершине — должны выйти ДВЕ скошенные стены
+    img = np.full((400, 600, 3), 255, np.uint8)
+    left = np.array([[100, 193], [300, 293], [300, 307], [100, 207]], np.int32)
+    right = np.array([[300, 293], [500, 193], [500, 207], [300, 307]], np.int32)
+    cv2.fillPoly(img, [left], (40, 40, 40))
+    cv2.fillPoly(img, [right], (40, 40, 40))
+    cv2.rectangle(img, (100, 60), (500, 76), (40, 40, 40), -1)
+    cv2.rectangle(img, (100, 60), (116, 207), (40, 40, 40), -1)
+    cv2.rectangle(img, (484, 60), (500, 207), (40, 40, 40), -1)
+    grow = np.array([[0, -3], [0, -3], [0, 3], [0, 3]], np.float32)
+    raw = [{"poly": left.astype(np.float32) + grow, "box": [100, 193, 300, 307], "conf": 0.9},
+           {"poly": right.astype(np.float32) + grow, "box": [300, 193, 500, 307], "conf": 0.9},
+           rect_poly(100, 60, 500, 76), rect_poly(100, 60, 116, 207), rect_poly(484, 60, 500, 207)]
+    walls, _ = iw.detect_image_walls(img, raw)
+    slanted = [w for w in walls if w["slanted"]]
+    assert len(slanted) == 2, [(w["start"], w["end"]) for w in walls]
+    slopes = sorted((w["end"][1] - w["start"][1]) / (w["end"][0] - w["start"][0]) for w in slanted)
+    assert slopes[0] == pytest.approx(-0.5, abs=0.06) and slopes[1] == pytest.approx(0.5, abs=0.06)
+    # прямая стена с пилоном посередине остаётся ОДНОЙ стеной
+    img = np.full((300, 600, 3), 255, np.uint8)
+    cv2.rectangle(img, (50, 100), (550, 116), (40, 40, 40), -1)
+    cv2.rectangle(img, (280, 116), (320, 150), (40, 40, 40), -1)            # пилон вниз
+    cv2.rectangle(img, (50, 100), (66, 250), (40, 40, 40), -1)
+    cv2.rectangle(img, (534, 100), (550, 250), (40, 40, 40), -1)
+    walls, _ = iw.detect_image_walls(img, [rect_poly(50, 100, 550, 116), rect_poly(280, 100, 320, 150),
+                                           rect_poly(50, 100, 66, 250), rect_poly(534, 100, 550, 250)])
+    horiz = [w for w in walls if w["start"][1] == w["end"][1] and abs(w["start"][1] - 108) < 3]
+    assert len(horiz) == 1 and abs(horiz[0]["start"][0] - 50) <= 2 and abs(horiz[0]["end"][0] - 551) <= 2
+
+
+def test_wall_missed_by_yolo_is_adopted_only_as_part_of_the_network():
+    img, raw = filled_plan()
+    cv2.rectangle(img, (80, 146), (296, 154), (60, 60, 60), -1)      # перегородка, которую YOLO не увидел
+    cv2.rectangle(img, (340, 250), (348, 330), (60, 60, 60), -1)     # тёмная панель отдельно от стен
+    geo, _ = geometry(img, raw)
+    assert find_wall(geo["walls"], True, 150) is not None             # продолжает сеть стен — принята
+    assert find_wall(geo["walls"], False, 344) is None                # стоит отдельно — мебель
+
+
 def test_outline_walls_are_filled_between_two_lines():
     img = np.full((400, 600, 3), 255, np.uint8)
     for (x1, y1, x2, y2) in [(60, 60, 540, 78), (60, 322, 540, 340), (60, 60, 78, 340), (522, 60, 540, 340)]:

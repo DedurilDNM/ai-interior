@@ -29,6 +29,7 @@ import numpy as np
 logger = logging.getLogger(__name__)
 
 COLLINEAR_ANGLE = math.radians(3.0)
+SOLID = "solid"               # ответ classify: разрыв — не проём, стена здесь сплошная
 DOOR_GAP_THIN = (3.5, 16.0)   # дверной проём без детекции: ширина в толщинах тонкой стены
 MAX_GAP_FRAC = 0.45           # разрыв длиннее этой доли габарита плана проёмом не считаем
 
@@ -300,7 +301,10 @@ def build_openings(walls, yolo_doors, yolo_windows, gray, info):
         if need_det:
             return []
         if _gap_symbol(gray, pa, pb, t, floor) >= 0.7:
-            return [("window", pa, pb, "gap+symbol")]
+            # Через разрыв идут линии вдоль стены. На залитом плане это остекление —
+            # окно. На контурном/штрихованном это сам контур стены: маска там просто
+            # порвалась, стена сплошная (замерено: 13-19 ложных «окон» на 0a9e291c).
+            return [("window", pa, pb, "gap+symbol")] if info.get("filled") else SOLID
         if gap < DOOR_GAP_THIN[0] * thin:
             return []
         ux, uy = (pb[0] - pa[0]) / gap, (pb[1] - pa[1]) / gap
@@ -322,9 +326,10 @@ def build_openings(walls, yolo_doors, yolo_windows, gray, info):
         pa, pb = _point(a, La), _point(a, La + gap)
         t = (a["thickness"] + walls[j]["thickness"]) / 2.0
         parts = classify(pa, pb, t, False)
+        if parts is SOLID or (not parts and gap <= 1.5 * thin):   # стена сплошная: сшиваем без проёма
+            parent[find(i)] = find(j)
+            continue
         if not parts:
-            if gap <= 1.5 * thin:                          # щель от шума — стена сплошная
-                parent[find(i)] = find(j)
             continue
         for typ, qa, qb, source in parts:
             openings.append({"type": typ, "a": qa, "b": qb, "thickness": t, "source": source})
@@ -393,6 +398,18 @@ def build_openings(walls, yolo_doors, yolo_windows, gray, info):
             idxs = _dets_in_gap(dets, used, e, far, w["thickness"])
             span = sum(abs((dets[k]["box"][2] - dets[k]["box"][0]) * ux) + abs((dets[k]["box"][3] - dets[k]["box"][1]) * uy)
                        for k in idxs)
+            if not idxs and not strict:
+                # Детекции нет, но между торцом и стеной напротив НАРИСОВАНА полоса
+                # остекления во всю длину, и это наружная стена — окно: на планах
+                # застройщиков его рисуют светлой полосой в продолжение стены
+                # (замерено на 42f73182 — без этого комната не замыкалась).
+                mid = [(e[0] + far[0]) / 2.0, (e[1] + far[1]) / 2.0]
+                if (hit <= MAX_GAP_FRAC * extent and _gap_symbol(gray, e, far, w["thickness"], floor) >= 0.7
+                        and _is_exterior(footprint, mid, -uy, ux, w["thickness"], extent)):
+                    openings.append({"type": "window", "a": e, "b": far, "thickness": w["thickness"],
+                                     "source": "corner+symbol"})
+                    w[end] = far
+                continue
             if not idxs or hit > 1.35 * span:
                 continue                                   # детекции не закрывают разрыв — стена просто кончается
             if strict:

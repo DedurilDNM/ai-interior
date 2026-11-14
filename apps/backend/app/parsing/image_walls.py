@@ -87,7 +87,7 @@ def analyse_style(gray, prior):
             "filled": share >= FILLED_MIN_SHARE and floor - tone >= 30}
 
 
-def _instance_thicknesses(binary, wall_polys, outline):
+def _instance_thicknesses(binary, wall_polys, outline, reach_k=1.0):
     """
     Толщина каждой стены YOLO, измеренная ПО ИЗОБРАЖЕНИЮ: поперёк оси экземпляра
     берём пробег маски, проходящий через ось (залитые стены), или расстояние
@@ -109,7 +109,7 @@ def _instance_thicknesses(binary, wall_polys, outline):
             continue
         ux, uy = math.cos(math.radians(ang)), math.sin(math.radians(ang))
         nx, ny = -uy, ux
-        reach = int(max(rh, 6))
+        reach = int(max(rh * reach_k, 6))
         ts = np.arange(-reach, reach + 1)
         vals = []
         for f in np.linspace(-0.35, 0.35, 9):
@@ -209,6 +209,22 @@ def build_wall_mask(img_bgr, wall_polys):
         mask = cv2.bitwise_or(narrow, cv2.bitwise_and(ink, grow))
     # одиночные линии (мебель, размеры, текст) тоньше любой стены — убираем
     mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, _rect(max(2, round(0.55 * thin))))
+
+    # Толщины перемеряем уже по готовой маске. Первая оценка шла по сырой
+    # картинке, и на штрихованных стенах «каналом» оказывалась ячейка штриховки:
+    # наружные стены потом отбрасывались как «слишком толстые» (замерено на
+    # 1a64d385 — маска верная, а стен из неё не вышло).
+    scaled = [dict(w, poly=np.asarray(w["poly"], np.float32) * scale) for w in wall_polys
+              if w.get("poly") is not None and len(w["poly"]) >= 3]
+    ts2 = _instance_thicknesses(mask, scaled, outline=False, reach_k=1.8)
+    ts2 = ts2[(ts2 >= 2) & (ts2 <= cap0 * scale)]
+    if ts2.size >= 3:
+        # 85-й перцентиль, не 95-й: у узлов пробег поперёк стены уходит в соседнюю стену
+        # «Тонкая» — меньшая из двух оценок: на чертеже с толстыми штрихованными
+        # стенами и тонкими перегородками в две линии перемер видит только
+        # толстые, и перегородки потом отсеивались как «тоньше стены» (0a9e291c).
+        info.update(thin=round(min(thin, float(np.percentile(ts2, 10))), 1),
+                    thick=round(float(np.percentile(ts2, 85)), 1))
     return mask, prior, info
 
 
@@ -250,19 +266,66 @@ def _fit_band(ys, xs):
     return {"x0": x0, "x1": x1, "slope": float(slope), "icpt": float(icpt), "t_col": t_col}
 
 
+def _straight_pieces(ys, xs, depth=0):
+    """
+    Компонента может быть ЛОМАНОЙ: две косые стены эркера сходятся в вершине и
+    при разбиении на классы сливаются в одну — прямая по ней выходила
+    горизонтальной «коробкой» вокруг всего излома (замерено на 1a64d385).
+    Режем в точке, где ось сильнее всего уходит от хорды «начало — конец», пока
+    куски не станут прямыми. → [(ys, xs)].
+    """
+    x0, x1 = int(xs.min()), int(xs.max())
+    n = x1 - x0 + 1
+    if depth >= 3 or n < 12:
+        return [(ys, xs)]
+    cnt = np.bincount(xs - x0, minlength=n).astype(np.float64)
+    cols = np.flatnonzero(cnt > 0)
+    if cols.size < 12:
+        return [(ys, xs)]
+    cy = np.bincount(xs - x0, weights=ys, minlength=n)[cols] / cnt[cols]
+    t_col = float(np.median(cnt[cols]))
+    k = max(2, cols.size // 20)
+    ya, yb = float(np.median(cy[:k])), float(np.median(cy[-k:]))
+    chord = ya + (yb - ya) * (cols - cols[0]) / max(cols[-1] - cols[0], 1)
+    dev = np.abs(cy - chord)
+    j = int(np.argmax(dev))
+    if dev[j] <= max(0.6 * t_col, 3.0):
+        return [(ys, xs)]                       # ось не уходит от хорды дальше полутолщины — прямая
+    # Излом — это когда половины идут под РАЗНЫМИ углами. Местный выступ на прямой
+    # стене (пилон, утолщение) тоже уводит ось от хорды, но резать по нему нельзя:
+    # обрезок отбрасывался, в стене появлялась щель, а щель становилась «окном»
+    # (замерено на 9ed23641).
+    if j < 4 or cols.size - j < 4:
+        return [(ys, xs)]
+    s1 = np.polyfit(cols[:j + 1], cy[:j + 1], 1)[0]
+    s2 = np.polyfit(cols[j:], cy[j:], 1)[0]
+    if abs(math.atan(s1) - math.atan(s2)) < math.radians(8.0):
+        return [(ys, xs)]
+    cut = x0 + int(cols[j])
+    left = xs <= cut
+    if left.sum() < 20 or (~left).sum() < 20:
+        return [(ys, xs)]
+    return _straight_pieces(ys[left], xs[left], depth + 1) + _straight_pieces(ys[~left], xs[~left], depth + 1)
+
+
 def _component_walls(labels, stats, cls, mask, prior, info):
     """Компоненты одного класса (h/v) → стены. Для v работаем в транспонированных координатах."""
     thin, thick = info["thin"], info["thick"]
     t_max = max(2.2 * thick, 3.0 * thin)
+    t_cap = 0.12 * min(mask.shape)                                 # толще 12% кадра стен не бывает
     walls = []
+    pieces = []
     for i in range(1, stats.shape[0]):
         x, y, w, h, area = stats[i]
         if area < 0.6 * thin * thin:
             continue
         sub = labels[y:y + h, x:x + w] == i
         ys, xs = np.nonzero(sub)
-        ys = ys + y
-        xs = xs + x
+        pieces.extend(_straight_pieces(ys + y, xs + x))
+    for ys, xs in pieces:
+        area = len(ys)
+        if area < 0.6 * thin * thin:
+            continue
         band = _fit_band(ys, xs)
         if band is None:
             continue
@@ -270,12 +333,17 @@ def _component_walls(labels, stats, cls, mask, prior, info):
         t = band["t_col"] / math.sqrt(1.0 + band["slope"] ** 2)   # толщина поперёк оси
         in_prior = float(np.mean(prior[(ys, xs) if cls == "h" else (xs, ys)] > 0))
         fill = area / max(length * band["t_col"], 1.0)             # насколько компонента — ровная полоса
-        if in_prior < CLASS_KEEP_PRIOR:
-            continue
-        if t > t_max or t < 0.5 * thin or fill < 0.6:
-            continue                                               # пятно (мебель, подпись), а не стена
+        if t < 0.5 * thin or fill < 0.6 or t > t_cap:
+            continue                                               # не полоса
+        if t > t_max and length < 4.0 * t:
+            continue                                               # толстое И короткое — пятно (мебель, подпись)
         if in_prior < STRICT_PRIOR and (length < 3.0 * t or fill < 0.8):
             continue                                               # вне приора верим только явным полосам
+        # YOLO эту полосу не видел вовсе: берём её только как продолжение сети стен
+        # (см. vectorize_mask) и только если она по толщине похожа на стену
+        orphan = in_prior < CLASS_KEEP_PRIOR
+        if orphan and (not info.get("filled") or length < 4.0 * t or fill < 0.85 or t > 1.4 * thick):
+            continue
         if length < 0.8 * t:
             continue
         slanted = abs(band["slope"]) > SLANT_MIN_SLOPE
@@ -297,8 +365,40 @@ def _component_walls(labels, stats, cls, mask, prior, info):
             a, b = (a[1], a[0]), (b[1], b[0])
         walls.append({"start": [float(a[0]), float(a[1])], "end": [float(b[0]), float(b[1])],
                       "thickness": float(t), "slanted": bool(slanted),
-                      "in_prior": round(in_prior, 2), "axis": cls})
+                      "in_prior": round(in_prior, 2), "axis": cls, "orphan": bool(orphan)})
     return walls
+
+
+def _adopt_orphans(walls):
+    """
+    Полосы тона стен, которые YOLO не увидел. Мебель в тон стен стоит отдельно
+    или торчит из стены боком, а пропущенная стена ПРОДОЛЖАЕТ сеть: её торец
+    упирается в тело уже принятой стены. Принимаем по цепочке, остальное отбрасываем.
+    """
+    def end_in_body(w, o):
+        for e in (w["start"], w["end"]):
+            (ax, ay), (bx, by) = o["start"], o["end"]
+            L = math.hypot(bx - ax, by - ay)
+            if L == 0:
+                continue
+            ux, uy = (bx - ax) / L, (by - ay) / L
+            s = (e[0] - ax) * ux + (e[1] - ay) * uy
+            d = abs(-(e[0] - ax) * uy + (e[1] - ay) * ux)
+            if -2 <= s <= L + 2 and d <= o["thickness"] / 2.0 + 2:
+                return True
+        return False
+
+    accepted = [w for w in walls if not w["orphan"]]
+    pending = [w for w in walls if w["orphan"]]
+    changed = True
+    while changed and pending:
+        changed = False
+        for w in list(pending):
+            if any(end_in_body(w, o) for o in accepted):
+                accepted.append(w)
+                pending.remove(w)
+                changed = True
+    return accepted
 
 
 def _extend_ends(walls, mask, info):
@@ -398,6 +498,7 @@ def vectorize_mask(mask, prior, info):
     n, labels, stats, _ = cv2.connectedComponentsWithStats(np.ascontiguousarray(is_v.T).astype(np.uint8), connectivity=4)
     walls += _component_walls(labels, stats, "v", mask, prior, info)
     walls = _extend_ends(walls, mask, info)
+    walls = _adopt_orphans(walls)
     walls = _merge_collinear(walls, info)
     return walls
 
