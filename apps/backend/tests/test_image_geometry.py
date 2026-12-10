@@ -171,6 +171,85 @@ def test_outline_walls_are_filled_between_two_lines():
     assert len(walls) == 4
 
 
+def outline_plan_with_thick_wall():
+    """Контурный план 480×280: наружные стены 18 px, между комнатами стена-шахта 40 px."""
+    img = np.full((400, 600, 3), 255, np.uint8)
+    for (x1, y1, x2, y2) in [(60, 60, 540, 78), (60, 322, 540, 340), (60, 60, 78, 340), (522, 60, 540, 340)]:
+        cv2.rectangle(img, (x1, y1), (x2, y2), (0, 0, 0), 1)
+    # толстая стена x 280..320: две линии от верхней стены до нижней, внутренняя грань стен разорвана
+    cv2.rectangle(img, (281, 78), (319, 322), (255, 255, 255), -1)
+    cv2.line(img, (280, 78), (280, 322), (0, 0, 0), 1)
+    cv2.line(img, (320, 78), (320, 322), (0, 0, 0), 1)
+    # толстая стена — одна из многих: YOLO отдаёт наружные стены по нескольку раз,
+    # и типичная толщина по ним — тонкая, как на настоящих планах
+    outer = [rect_poly(60, 60, 540, 78), rect_poly(60, 322, 540, 340), rect_poly(60, 60, 78, 340), rect_poly(522, 60, 540, 340)]
+    raw = {"walls": outer * 4 + [rect_poly(280, 78, 320, 322, grow=2)], "doors": [], "windows": []}
+    return img, raw
+
+
+def test_thick_outline_wall_separates_rooms():
+    img, raw = outline_plan_with_thick_wall()
+    walls, info = iw.detect_image_walls(img, raw["walls"])
+    thick = find_wall(walls, False, 300, tol=4)
+    assert thick is not None and abs(thick["thickness"] - 41) <= 3    # канал шире ядра по типичной толщине
+    rooms = pr.free_space_rooms(pg.snap_junctions(walls), half_of, min_area=1000, min_inradius=10)
+    assert len(rooms) == 2
+
+
+def test_outline_wall_missed_by_yolo_is_adopted_from_the_network():
+    img = np.full((400, 600, 3), 255, np.uint8)
+    for (x1, y1, x2, y2) in [(60, 60, 540, 78), (60, 322, 540, 340), (60, 60, 78, 340), (522, 60, 540, 340)]:
+        cv2.rectangle(img, (x1, y1), (x2, y2), (0, 0, 0), 1)
+    cv2.rectangle(img, (61, 61), (539, 77), (255, 255, 255), -1)
+    cv2.rectangle(img, (61, 323), (539, 339), (255, 255, 255), -1)
+    cv2.rectangle(img, (61, 61), (77, 339), (255, 255, 255), -1)
+    cv2.rectangle(img, (523, 61), (539, 339), (255, 255, 255), -1)
+    raw = {"walls": [rect_poly(60, 60, 540, 78), rect_poly(60, 322, 540, 340),
+                     rect_poly(522, 60, 540, 340)], "doors": [], "windows": []}   # левую стену YOLO не видит
+    walls, _ = iw.detect_image_walls(img, raw["walls"])
+    assert find_wall(walls, False, 69, tol=3) is not None
+
+
+def test_corner_gap_is_closed():
+    walls = [{"start": [0, 0], "end": [0, 100], "thickness": 10, "axis": "v"},
+             {"start": [12, 112], "end": [100, 200], "thickness": 10, "slanted": True}]   # скос не доходит до угла
+    out = pg.snap_junctions(walls)
+    v = next(w for w in out if w.get("axis") == "v")
+    s = next(w for w in out if w.get("slanted"))
+    assert s["start"] == pytest.approx(v["end"], abs=0.5)
+    assert v["end"][1] == pytest.approx(100, abs=0.5)
+
+
+def test_door_gap_is_not_closed_as_corner():
+    walls = [{"start": [0, 0], "end": [0, 100], "thickness": 10, "axis": "v"},
+             {"start": [60, 160], "end": [200, 160], "thickness": 10, "axis": "h"}]   # проём ~0.9 м — не щель
+    out = pg.snap_junctions(walls)
+    assert out[0]["end"] == [0, 100] and out[1]["start"] == [60, 160]
+
+
+def test_jog_door_closes_the_room():
+    # перегородка кончается в коридоре, ниже — параллельная стена; дверь идёт поперёк между ними
+    walls = [{"start": [100, 100], "end": [400, 100], "thickness": 10, "axis": "h", "slanted": False},
+             {"start": [0, 200], "end": [105, 200], "thickness": 10, "axis": "h", "slanted": False}]
+    dets = [{"type": "door", "box": [106, 105, 186, 195], "conf": 0.9}]
+    merged = [dict(w) for w in walls]
+    openings, used = [], set()
+    pg._jog_doors(merged, dets, used, openings, lambda wi, e: False, 300, 5.0)
+    assert len(merged) == 3 and used == {0}
+    jog = merged[2]
+    assert jog["start"][0] == pytest.approx(105) and jog["end"][0] == pytest.approx(105)
+    assert jog["start"][1] == pytest.approx(100) and jog["end"][1] == pytest.approx(200)
+    assert openings[0]["type"] == "door"
+
+
+def test_small_gap_between_walls_does_not_leak_the_room():
+    walls = [{"start": [0, 0], "end": [200, 0], "thickness": 10}, {"start": [200, 0], "end": [200, 200], "thickness": 10},
+             {"start": [200, 200], "end": [0, 200], "thickness": 10}, {"start": [0, 200], "end": [0, 12], "thickness": 10}]
+    assert pr.free_space_rooms(walls, half_of, min_area=1000) == []               # щель 12 px — комната «на улице»
+    rooms = pr.free_space_rooms(walls, half_of, min_area=1000, seal=10)
+    assert len(rooms) == 1 and rooms[0].area == pytest.approx(190 * 190, rel=0.05)
+
+
 def test_random_picture_is_not_a_plan():
     import math
     img, raw = filled_plan()

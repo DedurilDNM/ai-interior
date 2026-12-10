@@ -136,6 +136,47 @@ def _instance_thicknesses(binary, wall_polys, outline, reach_k=1.0):
     return np.array(out)
 
 
+def _narrow_channels(white, prior, thick, min_prior=0.6):
+    """
+    «Цилиндр» по белому: узкое белое (каналы стен) исчезает при открытии ядром
+    шире самой толстой стены, широкое (комнаты, бумага) остаётся.
+    Канал стены и соседний узкий промежуток (стена ↔ размерная линия) — разные
+    связные куски белого: их разделяет линия стены. Берём только те, что лежат
+    в приоре YOLO, иначе стена «толстеет» до размерной линии.
+    """
+    k = int(round(thick * 1.35 + 2)) | 1
+    narrow = cv2.subtract(white, cv2.morphologyEx(white, cv2.MORPH_OPEN, _rect(k)))
+    n, lab, st, _ = cv2.connectedComponentsWithStats(narrow, connectivity=4)
+    inside = np.bincount(lab[prior > 0], minlength=n).astype(np.float64)
+    keep = (inside / np.maximum(st[:, cv2.CC_STAT_AREA], 1)) >= min_prior
+    keep[0] = False
+    return (keep[lab]).astype(np.uint8) * 255
+
+
+def _confirmed_thick(ink, wall_polys, cap):
+    """
+    Толщина самой толстой стены контурного чертежа (px оригинала), которую
+    подтверждают ОБА источника: ширина маски YOLO и белый канал на картинке
+    расходятся не больше чем на четверть. По одной картинке нельзя — каналом
+    оказывается и ниша, и промежуток между мебелью; по одной YOLO тоже — её
+    маска бывает раздута на пятно. 0 — подтверждённых нет.
+    """
+    best = 0.0
+    for wp in wall_polys:
+        poly = wp.get("poly")
+        if poly is None or len(poly) < 3:
+            continue
+        (_, _), (rw, rh), _ = cv2.minAreaRect(np.asarray(poly, np.float32))
+        length, width = max(rw, rh), min(rw, rh)
+        t = _instance_thicknesses(ink, [wp], outline=True)
+        if t.size == 0:
+            continue
+        t = float(t[0])
+        if 0.75 * width <= t <= 1.25 * width and length >= 3.0 * t and t <= cap:
+            best = max(best, t)
+    return best
+
+
 def _rect(k):
     k = int(max(1, k))
     return cv2.getStructuringElement(cv2.MORPH_RECT, (k, k))
@@ -192,18 +233,23 @@ def build_wall_mask(img_bgr, wall_polys):
     else:
         ink = ink_of(gray)
         white = cv2.bitwise_not(ink)
-        # «цилиндр» по белому: узкое белое (каналы стен) исчезает при открытии
-        # ядром шире самой толстой стены, широкое (комнаты, бумага) остаётся
-        k = int(round(thick * 1.35 + 2)) | 1
-        narrow = cv2.subtract(white, cv2.morphologyEx(white, cv2.MORPH_OPEN, _rect(k)))
-        # канал стены и соседний узкий промежуток (стена ↔ размерная линия) —
-        # разные связные куски белого: их разделяет линия стены. Берём только
-        # те, что лежат в приоре YOLO, иначе стена «толстеет» до размерной линии.
-        n, lab, st, _ = cv2.connectedComponentsWithStats(narrow, connectivity=4)
-        inside = np.bincount(lab[prior > 0], minlength=n).astype(np.float64)
-        keep = (inside / np.maximum(st[:, cv2.CC_STAT_AREA], 1)) >= 0.6
-        keep[0] = False
-        narrow = (keep[lab]).astype(np.uint8) * 255
+        narrow = _narrow_channels(white, prior, thick)
+        # Толстые стены (наружная у балкона, шахта в 0.35-0.5 м) шире ядра по
+        # типичной толщине: их канал оставался «комнатой», и соседние помещения
+        # сливались (замерено на 0d608379, 22896745). Ядро под самую толстую
+        # стену — только если её толщину подтверждают и YOLO, и картинка, и
+        # берём лишь каналы, примыкающие к уже найденной сети стен.
+        big = _confirmed_thick(ink_of(gray0), wall_polys, cap0) * scale
+        if big > thick * 1.15:
+            wide = _narrow_channels(white, prior, big, min_prior=0.75)
+            near = cv2.dilate(narrow, _rect(3)) > 0
+            n, lab = cv2.connectedComponents(wide, connectivity=4)
+            touch = np.zeros(n, bool)
+            touch[np.unique(lab[near & (wide > 0)])] = True
+            touch[0] = False
+            add = touch[lab] & (narrow == 0)
+            narrow = cv2.bitwise_or(narrow, add.astype(np.uint8) * 255)
+            info["thick_max"] = round(big, 1)
         # линии, ограничивающие оставленные каналы, — тоже стена
         grow = cv2.dilate(narrow, _rect(2 * max(2, int(round(0.35 * thin))) + 1))
         mask = cv2.bitwise_or(narrow, cv2.bitwise_and(ink, grow))
@@ -341,8 +387,12 @@ def _component_walls(labels, stats, cls, mask, prior, info):
             continue                                               # вне приора верим только явным полосам
         # YOLO эту полосу не видел вовсе: берём её только как продолжение сети стен
         # (см. vectorize_mask) и только если она по толщине похожа на стену
+        # На контурном чертеже в маску попадает только канал, который вместе со своей
+        # связной сетью каналов лежит в приоре (см. build_wall_mask), так что и тут
+        # «сирота» — кусок той же сети стен. Отбрасывать его нельзя: без наружной
+        # стены, которую YOLO пропустил, комната выходит на улицу (замерено на 22896745).
         orphan = in_prior < CLASS_KEEP_PRIOR
-        if orphan and (not info.get("filled") or length < 4.0 * t or fill < 0.85 or t > 1.4 * thick):
+        if orphan and (length < 4.0 * t or fill < 0.85 or t > 1.4 * thick):
             continue
         if length < 0.8 * t:
             continue

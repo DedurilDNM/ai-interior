@@ -679,7 +679,7 @@ class ParsingPipeline:
         try:
             polys = plan_render.free_space_rooms(
                 walls, lambda w: max(float(w.get("thickness") or 0), WALL_THICKNESS_MIN_PX) / 2,
-                min_area=(8 * med) ** 2, min_inradius=4 * med)
+                min_area=(8 * med) ** 2, min_inradius=4 * med, seal=2 * med)
         except Exception as e:
             logger.warning(f"vector rooms failed: {e}")
             return []

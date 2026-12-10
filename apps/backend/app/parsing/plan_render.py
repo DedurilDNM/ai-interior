@@ -237,16 +237,23 @@ def build_render(walls, doors, windows, half_of, width_for, heights):
     return render, openings
 
 
-def free_space_rooms(walls, half_of, min_area, min_inradius=0.0):
+def free_space_rooms(walls, half_of, min_area, min_inradius=0.0, seal=0.0):
     """
     Комнаты = связные куски свободного места внутри стен (проёмы закрыты: стены
     здесь сплошные). Кусок, выходящий к краю, — улица. → [shapely Polygon].
+    seal — щели между стенами уже 2*seal закрываются (морфологическое закрытие
+    тела стен). Распознанные стены сходятся не везде: торец недотянут до
+    соседней стены на 5-15 px или смещён на полтолщины, и через такую щель
+    комната «вытекала» на улицу и пропадала целиком. Проёмы тут ни при чём —
+    они уже закрыты, а щель шириной в дверь закрытием не зарастает.
     """
     polys, _ = wall_polygons(walls, half_of)
     polys = [p for p in polys if p is not None]
     if not polys:
         return []
     band = unary_union(polys)
+    if seal > 0:
+        band = band.buffer(seal, join_style=2).buffer(-seal, join_style=2)
     minx, miny, maxx, maxy = band.bounds
     pad = 10.0
     frame = Polygon([(minx - pad, miny - pad), (maxx + pad, miny - pad), (maxx + pad, maxy + pad), (minx - pad, maxy + pad)])

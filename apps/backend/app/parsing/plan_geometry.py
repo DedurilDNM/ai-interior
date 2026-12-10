@@ -258,6 +258,108 @@ def _split_gap(dets, idxs, pa, pb, thin):
     return parts
 
 
+def _end_in_other(walls, wi, e, half):
+    """Торец толстой стены, упёртый в тонкую, выступает за её ось на полтолщины —
+    по обычной проверке он «свободный». Тут допуск — с учётом своей толщины."""
+    for oi, o in enumerate(walls):
+        if oi == wi:
+            continue
+        s, dd = _along(o, e)
+        if -half <= s <= _vec(o)[2] + half and abs(dd) <= o["thickness"] / 2.0 + half + 2.0:
+            return True
+    return False
+
+
+def _parallel_nearby(walls, skip, a, b, t):
+    """Есть ли стена вдоль отрезка a→b (в пределах толщины) — тогда проём не нужен."""
+    seg = {"start": a, "end": b}
+    ux, uy, L = _vec(seg)
+    if L == 0:
+        return False
+    for oi, o in enumerate(walls):
+        if oi in skip:
+            continue
+        vx, vy, Lo = _vec(o)
+        if Lo == 0 or abs(ux * vy - uy * vx) > 0.2:
+            continue
+        hits = 0
+        for f in (0.25, 0.5, 0.75):
+            s, dd = _along(o, _point(seg, L * f))
+            if 0 <= s <= Lo and abs(dd) <= o["thickness"] / 2.0 + t:
+                hits += 1
+        if hits >= 2:
+            return True
+    return False
+
+
+def _jog_doors(merged, dets, used, openings, touches, max_reach, thin):
+    """
+    Дверь «в уступе»: свободный торец стены, а проём идёт ПОПЕРЁК неё — до
+    параллельной стены, сдвинутой на ширину двери (вход в комнату из коридора
+    между концом перегородки и соседней стеной). Стены вдоль проёма на чертеже
+    нет вовсе, поэтому ни разрыв между соосными стенами, ни угол её не находят:
+    комната сливалась с коридором (замерено на 22896745). Условия как у двери в
+    узле: свободная детекция двери, проём идёт по краю её бокса и совпадает с
+    ним по длине. Добавляет стену-перемычку с дверью во всю её длину.
+    """
+    if not dets:
+        return
+    for wi in range(len(merged)):
+        w = merged[wi]
+        ux, uy, L = _vec(w)
+        if L == 0 or not _is_axis(w):
+            continue
+        for end, inward in (("start", 1.0), ("end", -1.0)):
+            e = list(w[end])
+            if touches(wi, e) or _end_in_other(merged, wi, e, w["thickness"] / 2.0):
+                continue                                   # торец в узле — не свободный
+            for sign in (1.0, -1.0):
+                nx, ny = -uy * sign, ux * sign
+                t_w = w["thickness"]
+                c0 = [e[0] + ux * inward * t_w / 2.0, e[1] + uy * inward * t_w / 2.0]
+                p0 = [c0[0] + nx * t_w / 2.0, c0[1] + ny * t_w / 2.0]
+                hit = other = None
+                for step in np.arange(1.0, max_reach, 1.0):
+                    p = [p0[0] + nx * step, p0[1] + ny * step]
+                    for oi, o in enumerate(merged):
+                        if oi == wi:
+                            continue
+                        s, dd = _along(o, p)
+                        if 0 <= s <= _vec(o)[2] and abs(dd) <= o["thickness"] / 2.0:
+                            hit, other = float(step), o
+                            break
+                    if hit:
+                        break
+                if not hit or hit < DOOR_GAP_THIN[0] * thin:
+                    continue
+                vx, vy, _ = _vec(other)
+                if abs(ux * vy - uy * vx) > 0.2:
+                    continue                               # упёрлись не в параллельную стену
+                far = [p0[0] + nx * hit, p0[1] + ny * hit]
+                idxs = [k for k in _dets_in_gap(dets, used, p0, far, t_w) if dets[k]["type"] == "door"]
+                if not idxs or _gap_coverage(dets, idxs, p0, far) < 0.5:
+                    continue
+                seg = {"start": p0, "end": far}
+                ok = False
+                for k in idxs:
+                    b = dets[k]["box"]
+                    size = max(b[2] - b[0], b[3] - b[1])
+                    pe = abs(_along(seg, _box_center(b))[1])
+                    if 0.25 * size <= pe <= 0.8 * size and 0.6 * size <= hit <= 1.35 * size:
+                        ok = True
+                if not ok:
+                    continue
+                t = min(t_w, other["thickness"])
+                if _parallel_nearby(merged, (wi, merged.index(other)), p0, far, t):
+                    continue                               # вдоль проёма уже идёт стена — это не уступ
+                used.update(idxs)
+                c1 = [far[0] + nx * other["thickness"] / 2.0, far[1] + ny * other["thickness"] / 2.0]
+                merged.append({"start": c0, "end": c1, "thickness": t, "slanted": False, "in_prior": 1.0,
+                               "axis": "h" if abs(nx) >= abs(ny) else "v", "source": "jog"})
+                openings.append({"type": "door", "a": p0, "b": far, "thickness": t, "source": "jog+yolo"})
+                break
+
+
 def build_openings(walls, yolo_doors, yolo_windows, gray, info):
     """
     → (walls, doors, windows). Стены сшиты через проёмы; у проёмов position —
@@ -366,6 +468,9 @@ def build_openings(walls, yolo_doors, yolo_windows, gray, info):
         return False
 
     max_reach = max((max(d["box"][2] - d["box"][0], d["box"][3] - d["box"][1]) for d in dets), default=0.0) * 2.6
+    # Дверь «в уступе» — до угловых: иначе её детекцию забирает угловой проход и
+    # тянет торец соседней стены через всю комнату (22896745).
+    _jog_doors(merged, dets, used, openings, touches, max_reach, thin)
     # Два прохода: сначала свободные торцы, потом торцы в узлах. Дверь бывает и
     # между УГЛОМ (узлом двух стен) и стеной напротив — у такого торца продолжения
     # нет, но и свободным он не выглядит. Для узлов условия строже: проём должен
@@ -478,6 +583,58 @@ def build_openings(walls, yolo_doors, yolo_windows, gray, info):
 
 # ───────────────────────── узлы ─────────────────────────
 
+def _close_corners(walls, snapped, tol):
+    """
+    Угол со щелью: торцы двух непараллельных стен почти сходятся, но ни один не
+    лежит в теле другой (типично у скошенной стены эркера: её торец не доходит до
+    вертикали на ~толщину). Щель в угол шириной в толщину стены — и в 3D видна,
+    и комната через неё «вытекает» на улицу (замерено на 0d608379: гостиная
+    пропадала). Оба торца переносим в точку пересечения осевых, если она близко
+    к обоим. Дверной проём в углу шире двух толщин и сюда не попадает.
+    """
+    ends = [(i, e) for i in range(len(walls)) for e in ("start", "end")
+            if (i, e) not in snapped and _vec(walls[i])[2] > 0]
+    cands = []
+    for p in range(len(ends)):
+        i, ea = ends[p]
+        a = walls[i]
+        ux, uy, La = _vec(a)
+        for q in range(p + 1, len(ends)):
+            j, eb = ends[q]
+            if j == i:
+                continue
+            b = walls[j]
+            vx, vy, Lb = _vec(b)
+            cross = ux * vy - uy * vx
+            if abs(cross) < 0.2:
+                continue
+            pa, pb = a[ea], b[eb]
+            lim = a["thickness"] + b["thickness"] + tol
+            if math.hypot(pb[0] - pa[0], pb[1] - pa[1]) > lim:
+                continue
+            bx, by = b["start"][0] - pa[0], b["start"][1] - pa[1]
+            t = (bx * vy - by * vx) / cross
+            x = [pa[0] + ux * t, pa[1] + uy * t]
+            da, db = abs(t), math.hypot(x[0] - pb[0], x[1] - pb[1])
+            if da > lim or db > lim:
+                continue
+            # точка пересечения не должна съедать стену: внутрь торец уходит не
+            # дальше чем на толщину
+            sa, sb = _along(a, x)[0], _along(b, x)[0]
+            in_a = (La - sa) if ea == "end" else sa
+            in_b = (Lb - sb) if eb == "end" else sb
+            if in_a > a["thickness"] or in_b > b["thickness"]:
+                continue
+            cands.append((da + db, i, ea, j, eb, x))
+    used = set()
+    for _, i, ea, j, eb, x in sorted(cands, key=lambda c: c[0]):
+        if (i, ea) in used or (j, eb) in used:
+            continue
+        used.update({(i, ea), (j, eb)})
+        walls[i][ea] = list(x)
+        walls[j][eb] = list(x)
+
+
 def snap_junctions(walls, tol=2.0):
     """
     Свести концы стен в узлы: если торец лежит в теле другой стены (или у её
@@ -486,6 +643,7 @@ def snap_junctions(walls, tol=2.0):
     достраивается при рендере (см. plan_render).
     """
     out = [dict(w, start=list(w["start"]), end=list(w["end"])) for w in walls]
+    snapped = set()
     for i, a in enumerate(out):
         ux, uy, La = _vec(a)
         if La == 0:
@@ -514,6 +672,8 @@ def snap_junctions(walls, tol=2.0):
                     best = t
             if best is not None:
                 a[end] = [e[0] + ux * best, e[1] + uy * best]
+                snapped.add((i, end))
+    _close_corners(out, snapped, tol)
     res = []
     for w in out:
         if _vec(w)[2] >= 1.0:
